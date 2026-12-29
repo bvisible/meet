@@ -420,7 +420,8 @@ export interface HealthStats {
 	peers: number;
 	// //// Neoffice — what this SFU can do beyond a plain call. The instances
 	// //// read it to show (or hide) the séance note-taking button.
-	features?: { seance: boolean };
+	// //// `captions`: the engines of the live captions are configured.
+	features?: { seance: boolean; captions: boolean };
 }
 
 // Socket.IO module augmentation

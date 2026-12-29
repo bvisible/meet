@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Application, Request, Response } from 'express';
+// //// Neoffice — live captions
+import type { CaptionsManager } from '../captions/CaptionsManager';
 import type { MediasoupManager } from '../mediasoup/MediasoupManager';
 import { registerSeanceRoutes } from '../seance/routes';
 import type { SeanceManager } from '../seance/SeanceManager';
@@ -11,6 +13,8 @@ export class RouteManager {
 	private mediasoup: MediasoupManager;
 	// //// Neoffice — séance note-taking (optional)
 	private seance: SeanceManager | null;
+	// //// Neoffice — live captions (optional)
+	private captions: CaptionsManager | null;
 
 	private static version: string = RouteManager.readVersion();
 
@@ -29,10 +33,13 @@ export class RouteManager {
 		app: Application,
 		mediasoup: MediasoupManager,
 		seance: SeanceManager | null = null,
+		// //// Neoffice — live captions (optional)
+		captions: CaptionsManager | null = null,
 	) {
 		this.app = app;
 		this.mediasoup = mediasoup;
 		this.seance = seance;
+		this.captions = captions; // //// Neoffice — live captions
 	}
 
 	setupRoutes(): void {
@@ -51,7 +58,10 @@ export class RouteManager {
 				rooms: this.mediasoup.rooms.getRoomCount(),
 				peers: this.mediasoup.peers.getPeerCount(),
 				// //// Neoffice — capability announcement for the instances
-				features: { seance: this.seance?.enabled === true },
+				features: {
+					seance: this.seance?.enabled === true,
+					captions: this.captions?.available === true,
+				},
 			};
 			res.json(stats);
 		});

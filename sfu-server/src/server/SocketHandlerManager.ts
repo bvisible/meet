@@ -1,4 +1,7 @@
 import type { Server, Socket } from 'socket.io';
+// //// Neoffice — live captions
+import type { CaptionsManager } from '../captions/CaptionsManager';
+import { registerCaptionsSocketHandlers } from '../captions/socketHandlers';
 import type { MediasoupManager } from '../mediasoup/MediasoupManager';
 import type { SeanceManager } from '../seance/SeanceManager';
 import { registerSeanceSocketHandlers } from '../seance/socketHandlers';
@@ -40,12 +43,16 @@ export class SocketHandlerManager {
 	private hostOnlyChat: Record<string, boolean> = {};
 	// //// Neoffice — séance note-taking (optional: absent = feature not wired)
 	private seance: SeanceManager | null;
+	// //// Neoffice — live captions (optional: absent = feature not wired)
+	private captions: CaptionsManager | null;
 
 	constructor(
 		io: Server<ClientToServerEvents, ServerToClientEvents>,
 		mediasoup: MediasoupManager,
 		authManager: AuthManager,
 		seance: SeanceManager | null = null,
+		// //// Neoffice — live captions
+		captions: CaptionsManager | null = null,
 	) {
 		this.io = io;
 		this.mediasoup = mediasoup;
@@ -55,6 +62,17 @@ export class SocketHandlerManager {
 		this.seance?.setNotifier({
 			emitToRoom: (roomId, event, payload) =>
 				this.emitToFullAccessParticipants(roomId, event, payload),
+		});
+		// //// Neoffice — live captions: the state goes to the room, a caption only
+		// //// to the people who read it, each in their own language
+		this.captions = captions;
+		this.captions?.setNotifier({
+			emitToRoom: (roomId, event, payload) =>
+				this.emitToFullAccessParticipants(roomId, event, payload),
+			emitToSocket: (socketId, event, payload) => {
+				// biome-ignore lint/suspicious/noExplicitAny: same as emitToFullAccessParticipants
+				(this.io.sockets.sockets.get(socketId) as any)?.emit(event, payload);
+			},
 		});
 
 		this.mediasoup.onNetworkQualityUpdate((roomId, peerId, quality) => {
@@ -268,6 +286,9 @@ export class SocketHandlerManager {
 			// //// Neoffice — séance note-taking events (inert unless a client
 			// //// sends `seance:*`, answers `seance_unavailable` when switched off)
 			if (this.seance) registerSeanceSocketHandlers(socket, this.seance);
+			// //// Neoffice — live captions (`stt:*`): without this answer the client
+			// //// waited 15 s and showed captions as on, with nothing behind them
+			if (this.captions) registerCaptionsSocketHandlers(socket, this.captions);
 		});
 	}
 

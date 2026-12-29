@@ -1,0 +1,429 @@
+// //// Neoffice — added file (no upstream equivalent)
+// Who reads, in which language, and whose voice may be read.
+
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { describe, it } from 'node:test';
+import { FakeMedia, ROOM } from '../../seance/__tests__/fixtures';
+import {
+	AUDIO_LEVEL_EXTENSION_ID,
+	rtpPacket,
+} from '../../seance/__tests__/helpers';
+import type { CaptionEngines, CaptionLanguage } from '../boxClient';
+import {
+	type CaptionsContext,
+	CaptionsManager,
+	type CaptionsView,
+	type ReadingLanguage,
+} from '../CaptionsManager';
+
+interface Sent {
+	to: string;
+	event: string;
+	payload: Record<string, unknown>;
+}
+
+class FakeEngines implements CaptionEngines {
+	heard = 0;
+	translations: Array<[string, CaptionLanguage]> = [];
+	say = 'Bonjour à tous';
+	sttDown = false;
+	llmDown = false;
+	hold: Promise<void> | null = null;
+	atOnce = 0;
+	mostAtOnce = 0;
+
+	async transcribe(): Promise<string> {
+		this.heard++;
+		this.atOnce++;
+		this.mostAtOnce = Math.max(this.mostAtOnce, this.atOnce);
+		try {
+			if (this.hold) await this.hold;
+			if (this.sttDown) throw new Error('speech to text: 502');
+			return this.say;
+		} finally {
+			this.atOnce--;
+		}
+	}
+	async translate(text: string, language: CaptionLanguage): Promise<string> {
+		this.translations.push([text, language]);
+		if (this.llmDown) throw new Error('translation: 502');
+		return `[${language}] ${text}`;
+	}
+}
+
+const settle = async () => {
+	for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+};
+
+class Call {
+	now = 5_000_000;
+	readonly media = new FakeMedia();
+	readonly engines = new FakeEngines();
+	readonly sent: Sent[] = [];
+	readonly manager: CaptionsManager;
+	private sequence = new Map<string, number>();
+
+	constructor(engines: CaptionEngines | null | undefined = undefined) {
+		this.manager = new CaptionsManager({
+			engines: engines === undefined ? this.engines : engines,
+			media: this.media,
+			now: () => this.now,
+		});
+		this.manager.setNotifier({
+			emitToRoom: (to, event, payload) =>
+				this.sent.push({ to, event, payload: payload as Sent['payload'] }),
+			emitToSocket: (to, event, payload) =>
+				this.sent.push({ to, event, payload: payload as Sent['payload'] }),
+		});
+	}
+
+	ctx(who: string, extra: Partial<CaptionsContext> = {}): CaptionsContext {
+		return {
+			socketId: `socket-${who}`,
+			participantId: who,
+			name: who.toUpperCase(),
+			roomId: ROOM,
+			e2eeRequired: false,
+			...extra,
+		};
+	}
+
+	read(who: string, language: ReadingLanguage | null): CaptionsView {
+		return this.manager.toggle(this.ctx(who), true, language);
+	}
+	stopReading(who: string): CaptionsView {
+		return this.manager.toggle(this.ctx(who), false, null);
+	}
+	voice(who: string, allowed: boolean): CaptionsView {
+		return this.manager.setVoice(this.ctx(who), allowed);
+	}
+
+	/** The person speaks for a second into the microphone number `index`. */
+	async speak(index: number, ms = 1000): Promise<void> {
+		const consumer = this.media.consumers()[index];
+		assert.ok(consumer, `microphone ${index} is not listened to`);
+		this.sound(index, ms, 25);
+		this.sound(index, 700, 100);
+		await settle();
+	}
+
+	sound(index: number, ms: number, level: number): void {
+		const consumer = this.media.consumers()[index];
+		const key = consumer.producerId;
+		for (let done = 0; done < ms; done += 20) {
+			this.now += 20;
+			const sequence = (this.sequence.get(key) ?? 0) + 1;
+			this.sequence.set(key, sequence);
+			consumer.emit(
+				'rtp',
+				rtpPacket({
+					sequence,
+					timestamp: sequence * 960,
+					payload: Buffer.concat([Buffer.from([0xf8]), Buffer.alloc(50, 7)]),
+					level: { value: level, voice: true, id: AUDIO_LEVEL_EXTENSION_ID },
+				}),
+			);
+		}
+	}
+
+	/** The finished captions one person received. */
+	screen(who: string): string[] {
+		return this.sent
+			.filter((s) => s.to === `socket-${who}` && s.event === 'stt:segment')
+			.map((s) => s.payload.segment as { text: string; isFinal: boolean })
+			.filter((segment) => segment.isFinal)
+			.map((segment) => segment.text);
+	}
+	states(): Array<Record<string, unknown>> {
+		return this.sent
+			.filter((s) => s.event === 'stt:state')
+			.map((s) => s.payload);
+	}
+}
+
+const refusal = (code: string) => (error: unknown) =>
+	(error as { code?: string }).code === code;
+
+describe('live captions: who reads and who is read', () => {
+	it('gives each person the phrase in their own language', async () => {
+		const call = new Call();
+		for (const who of ['ana', 'ben', 'cleo', 'dan'])
+			call.media.addProducer(who);
+		call.read('ben', 'de');
+		call.read('cleo', 'it');
+		call.read('dan', 'original');
+		call.voice('ana', true);
+		await settle();
+		await call.speak(0);
+
+		assert.deepEqual(call.screen('ben'), ['[de] Bonjour à tous']);
+		assert.deepEqual(call.screen('cleo'), ['[it] Bonjour à tous']);
+		assert.deepEqual(call.screen('dan'), ['Bonjour à tous']);
+		assert.deepEqual(call.screen('ana'), [], 'ana did not ask for captions');
+		call.manager.shutdown();
+	});
+
+	it('translates once per language, however many people read it', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		for (const who of ['r1', 'r2', 'r3', 'r4']) call.read(who, 'de');
+		call.voice('ana', true);
+		await settle();
+		await call.speak(0);
+		assert.equal(call.engines.translations.length, 1);
+		assert.deepEqual(call.screen('r4'), ['[de] Bonjour à tous']);
+		call.manager.shutdown();
+	});
+
+	it('never listens to somebody who did not say yes', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.media.addProducer('ben');
+		call.read('ben', 'de');
+		await settle();
+		assert.equal(call.media.consumers().length, 0, 'nobody answered yet');
+
+		call.voice('ana', false);
+		await settle();
+		assert.equal(call.media.consumers().length, 0, 'ana said no');
+
+		// turning captions on is not a yes for one's own voice either
+		assert.equal(call.manager.getState(call.ctx('ben')).voice, 'unanswered');
+		call.manager.shutdown();
+	});
+
+	it('stops at once when the person takes the yes back, and shows nothing more', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+
+		let release: () => void = () => undefined;
+		call.engines.hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		await call.speak(0); // on its way to the engine
+		assert.equal(call.engines.heard, 1);
+		call.voice('ana', false);
+		release();
+		await settle();
+		assert.deepEqual(call.screen('ben'), []);
+		assert.equal(call.engines.translations.length, 0);
+		assert.deepEqual(call.states().at(-1)?.voices, []);
+		call.manager.shutdown();
+	});
+
+	it('listens to nobody once the last reader is gone, and starts again on demand', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		const transports = call.media.room().transports;
+		call.manager.forgetReader('socket-ben');
+		assert.ok(transports.every((t) => t.closed));
+		assert.equal(call.states().at(-1)?.active, false);
+
+		call.read('ben', 'en');
+		await settle();
+		await call.speak(1);
+		assert.deepEqual(call.screen('ben'), ['[en] Bonjour à tous']);
+		call.manager.shutdown();
+	});
+
+	it('does not translate for the speaker their own words', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ana', 'de');
+		call.voice('ana', true);
+		await settle();
+		await call.speak(0);
+		assert.deepEqual(call.screen('ana'), ['Bonjour à tous']);
+		assert.equal(call.engines.translations.length, 0);
+		call.manager.shutdown();
+	});
+
+	it('hears a microphone opened later, never a shared screen', async () => {
+		const call = new Call();
+		call.media.room();
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		call.media.addProducer('ana', { appData: { type: 'screen' } });
+		await settle();
+		assert.equal(call.media.consumers().length, 0);
+		call.media.addProducer('ana');
+		await settle();
+		assert.equal(call.media.consumers().length, 1);
+		call.manager.shutdown();
+	});
+
+	it('does not listen when the yes is taken back while mediasoup answers', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		const release = call.media.room().holdNextTransport();
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		call.voice('ana', false);
+		release();
+		await settle();
+		assert.ok(call.media.room().transports.every((t) => t.closed));
+		call.manager.shutdown();
+	});
+
+	it('shows « … » while somebody speaks and takes it away after a noise', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		call.engines.say = '';
+		await call.speak(0);
+		const segments = call.sent
+			.filter((s) => s.to === 'socket-ben' && s.event === 'stt:segment')
+			.map((s) => s.payload.segment as { text: string; isFinal: boolean });
+		assert.deepEqual(
+			segments.map((s) => [s.text, s.isFinal]),
+			[
+				['...', false],
+				['', true],
+			],
+		);
+		call.manager.shutdown();
+	});
+
+	it('forgets the person who left the room', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		call.media.removePeer('ana');
+		assert.deepEqual(call.states().at(-1)?.voices, []);
+		assert.equal(call.manager.getState(call.ctx('ana')).voice, 'unanswered');
+		call.manager.shutdown();
+	});
+
+	it('keeps two rooms apart', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.media.addProducer('ana', { roomId: 'other:room' });
+		call.manager.toggle(
+			call.ctx('ben', { roomId: 'other:room' }),
+			true,
+			'original',
+		);
+		call.read('cleo', 'original');
+		call.voice('ana', true); // in ROOM only
+		await settle();
+		assert.equal(call.media.consumers('other:room').length, 0);
+		await call.speak(0);
+		assert.deepEqual(call.screen('cleo'), ['Bonjour à tous']);
+		assert.deepEqual(call.screen('ben'), []);
+		call.manager.shutdown();
+	});
+});
+
+describe('live captions: what is refused', () => {
+	it('says it is unavailable without the engines', () => {
+		const call = new Call(null);
+		assert.equal(call.manager.available, false);
+		assert.throws(
+			() => call.read('ana', 'de'),
+			refusal('captions_unavailable'),
+		);
+	});
+
+	it('refuses an end-to-end encrypted room', () => {
+		const call = new Call();
+		const ctx = call.ctx('ana', { e2eeRequired: true });
+		assert.throws(
+			() => call.manager.toggle(ctx, true, 'de'),
+			refusal('e2ee_room'),
+		);
+		assert.throws(() => call.manager.setVoice(ctx, true), refusal('e2ee_room'));
+	});
+
+	it('refuses a client that cannot ask for agreements', () => {
+		const call = new Call();
+		assert.throws(() => call.read('ana', null), refusal('language_required'));
+		assert.equal(call.manager.getState(call.ctx('ana')).active, false);
+	});
+});
+
+describe('live captions: when the engines are slow or gone', () => {
+	it('tells the readers after three failures, and when it works again', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		call.engines.sttDown = true;
+		await call.speak(0);
+		await call.speak(0);
+		assert.notEqual(call.states().at(-1)?.working, false);
+		await call.speak(0);
+		assert.equal(call.states().at(-1)?.working, false);
+		call.engines.sttDown = false;
+		await call.speak(0);
+		assert.equal(call.states().at(-1)?.working, true);
+		assert.deepEqual(call.screen('ben').at(-1), '[de] Bonjour à tous');
+		call.manager.shutdown();
+	});
+
+	it('notices a translator that is down although the ear works', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		call.engines.llmDown = true;
+		for (let i = 0; i < 3; i++) await call.speak(0);
+		assert.equal(call.states().at(-1)?.working, false);
+		// the words as they were said, rather than a line that vanishes
+		assert.deepEqual(call.screen('ben'), Array(3).fill('Bonjour à tous'));
+		call.manager.shutdown();
+	});
+
+	it('drops a phrase too old to be read instead of running after it', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		let release: () => void = () => undefined;
+		call.engines.hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		await call.speak(0);
+		await call.speak(0);
+		call.now += 30_000;
+		call.engines.hold = null;
+		release();
+		await settle();
+		assert.equal(call.engines.heard, 1, 'the second phrase was too old');
+		assert.equal(call.engines.translations.length, 0);
+		call.manager.shutdown();
+	});
+
+	it('never sends more than two phrases at once to the ear', async () => {
+		const call = new Call();
+		const people = ['p1', 'p2', 'p3', 'p4', 'p5'];
+		for (const who of people) call.media.addProducer(who);
+		call.read('ben', 'original');
+		for (const who of people) call.voice(who, true);
+		await settle();
+		let release: () => void = () => undefined;
+		call.engines.hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		for (let i = 0; i < people.length; i++) await call.speak(i, 400);
+		assert.equal(call.engines.mostAtOnce, 2);
+		release();
+		await settle();
+		assert.equal(call.engines.mostAtOnce, 2);
+		assert.equal(call.screen('ben').length, 5);
+		call.manager.shutdown();
+	});
+});

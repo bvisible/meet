@@ -88,4 +88,6 @@ export const loggers = {
 	config: new Logger('Config', defaultLevel),
 	// //// Neoffice — séance note-taking (added logger)
 	seance: new Logger('Seance', defaultLevel),
+	// //// Neoffice — live captions (added logger)
+	captions: new Logger('Captions', defaultLevel),
 } as const;

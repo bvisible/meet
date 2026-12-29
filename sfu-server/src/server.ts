@@ -3,6 +3,10 @@ import http from 'node:http';
 import cors from 'cors';
 import express, { type Application } from 'express';
 import { Server } from 'socket.io';
+// //// Neoffice — live captions
+import { BoxClient } from './captions/boxClient';
+import { CaptionsManager } from './captions/CaptionsManager';
+import { loadCaptionsConfig } from './captions/config';
 import { MediasoupManager } from './mediasoup/MediasoupManager';
 // //// Neoffice — séance note-taking
 import { loadSeanceConfig } from './seance/config';
@@ -23,6 +27,7 @@ export class SFUServer {
 	private routeManager: RouteManager;
 	private socketHandlerManager: SocketHandlerManager;
 	private seanceManager: SeanceManager;
+	private captionsManager: CaptionsManager; // //// Neoffice — live captions
 	private config: ServerConfig;
 
 	constructor() {
@@ -66,16 +71,25 @@ export class SFUServer {
 			secret: this.config.jwtSecret,
 			media: mediaFacadeOf(this.mediasoup),
 		});
+		// //// Neoffice — live captions: idle until somebody turns them on;
+		// //// unavailable without the addresses of the engines (see captions/config)
+		const captionsConfig = loadCaptionsConfig();
+		this.captionsManager = new CaptionsManager({
+			engines: captionsConfig ? new BoxClient(captionsConfig) : null,
+			media: mediaFacadeOf(this.mediasoup),
+		});
 		this.routeManager = new RouteManager(
 			this.app,
 			this.mediasoup,
 			this.seanceManager,
+			this.captionsManager, // //// Neoffice — live captions
 		);
 		this.socketHandlerManager = new SocketHandlerManager(
 			this.io,
 			this.mediasoup,
 			this.authManager,
 			this.seanceManager,
+			this.captionsManager, // //// Neoffice — live captions
 		);
 
 		this.setupMiddleware();
@@ -117,6 +131,7 @@ export class SFUServer {
 			// //// Neoffice — séance note-taking: close the séances so that no
 			// //// chunk of audio is lost to a restart
 			this.seanceManager.shutdown();
+			this.captionsManager.shutdown(); // //// Neoffice — live captions
 			await this.mediasoup.cleanup();
 
 			this.server.close(() => {

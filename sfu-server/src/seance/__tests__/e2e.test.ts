@@ -378,10 +378,11 @@ describe('séance note-taking, end to end', {
 			await fetch(`http://127.0.0.1:${stack.port}/health`)
 		).json()) as {
 			status: string;
-			features?: { seance: boolean };
+			features?: { seance: boolean; captions: boolean };
 		};
 		assert.equal(health.status, 'healthy');
-		assert.deepEqual(health.features, { seance: true });
+		// captions: not wired in this stack
+		assert.deepEqual(health.features, { seance: true, captions: false });
 	});
 
 	it('captures only the person who said yes, and gives it to the instance sealed', async () => {

@@ -1,0 +1,161 @@
+// //// Neoffice — added file (no upstream equivalent)
+// What is really sent to the two engines, against a small HTTP server.
+
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { after, before, describe, it } from 'node:test';
+import { BoxClient, isCaptionLanguage } from '../boxClient';
+import { loadCaptionsConfig } from '../config';
+
+interface Seen {
+	path: string;
+	authorization: string | undefined;
+	type: string;
+	body: Buffer;
+}
+
+let server: Server;
+let base = '';
+let seen: Seen[] = [];
+let answer: { status: number; body: unknown } = { status: 200, body: {} };
+
+before(async () => {
+	server = createServer((request, response) => {
+		const chunks: Buffer[] = [];
+		request.on('data', (chunk: Buffer) => chunks.push(chunk));
+		request.on('end', () => {
+			seen.push({
+				path: request.url ?? '',
+				authorization: request.headers.authorization,
+				type: request.headers['content-type'] ?? '',
+				body: Buffer.concat(chunks),
+			});
+			response.writeHead(answer.status, {
+				'Content-Type': 'application/json',
+			});
+			response.end(JSON.stringify(answer.body));
+		});
+	});
+	await new Promise<void>((resolve) =>
+		server.listen(0, '127.0.0.1', () => resolve()),
+	);
+	base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+after(() => server.close());
+
+const client = () =>
+	new BoxClient({
+		sttUrl: base,
+		sttKey: 'ear-key',
+		llmUrl: base,
+		llmKey: 'model-key',
+		llmModel: 'nora',
+	});
+
+describe('the calls to the engines', () => {
+	it('sends the Ogg phrase as it is and lets the engine find the language', async () => {
+		seen = [];
+		answer = { status: 200, body: { text: '  Guten Tag  ' } };
+		const audio = Buffer.from('OggS-not-really\0\xff', 'latin1');
+		assert.equal(await client().transcribe(audio), 'Guten Tag');
+		assert.equal(seen[0].path, '/v1/audio/transcriptions');
+		assert.equal(seen[0].authorization, 'Bearer ear-key');
+		assert.match(seen[0].type, /^multipart\/form-data/);
+		assert.ok(seen[0].body.includes(audio), 'the audio was changed on the way');
+		assert.match(
+			seen[0].body.toString('latin1'),
+			/name="language"\r\n\r\nauto/,
+		);
+	});
+
+	it('asks for a translation without reasoning, behind the assistant', async () => {
+		seen = [];
+		answer = {
+			status: 200,
+			body: { choices: [{ message: { content: ' Guten Tag ' } }] },
+		};
+		assert.equal(await client().translate('Bonjour', 'de'), 'Guten Tag');
+		const body = JSON.parse(seen[0].body.toString('utf8'));
+		assert.equal(seen[0].authorization, 'Bearer model-key');
+		assert.equal(body.model, 'nora');
+		assert.equal(body.priority, 1);
+		assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+		// what was said stays apart from what we ask
+		assert.deepEqual(body.messages.at(-1), {
+			role: 'user',
+			content: 'Bonjour',
+		});
+		assert.ok(!body.messages[0].content.includes('Bonjour'));
+		// after two examples of what is wanted, answered in German
+		assert.deepEqual(
+			body.messages.map((message: { role: string }) => message.role),
+			['system', 'user', 'assistant', 'user', 'assistant', 'user'],
+		);
+		assert.match(body.messages[2].content, /Guten Tag/);
+	});
+
+	it('never takes a translation that did not end by itself', async () => {
+		seen = [];
+		const said = 'Je n’ai toujours pas de code.';
+		answer = {
+			status: 200,
+			body: {
+				choices: [
+					{
+						finish_reason: 'length',
+						message: { content: 'Ma, no, no, no, no, no, no' },
+					},
+				],
+			},
+		};
+		await assert.rejects(client().translate(said, 'it'), /did not end/);
+		// room for a longer language, and no more: a loop is cut short
+		const body = JSON.parse(seen[0].body.toString('utf8'));
+		assert.ok(body.max_tokens >= said.length / 2);
+		assert.ok(body.max_tokens <= said.length + 32);
+	});
+
+	it('fails out loud on a refusal and on an empty translation', async () => {
+		answer = { status: 502, body: {} };
+		await assert.rejects(client().transcribe(Buffer.from('x')), /502/);
+		await assert.rejects(client().translate('x', 'fr'), /502/);
+		answer = { status: 200, body: { choices: [{ message: {} }] } };
+		await assert.rejects(client().translate('x', 'fr'), /empty/);
+	});
+});
+
+describe('the addresses of the engines', () => {
+	it('are both needed', () => {
+		assert.equal(loadCaptionsConfig({}), null);
+		assert.equal(loadCaptionsConfig({ CAPTIONS_STT_URL: 'http://a' }), null);
+		assert.equal(
+			loadCaptionsConfig({
+				CAPTIONS_STT_URL: 'http://a',
+				CAPTIONS_LLM_URL: 'nope',
+			}),
+			null,
+		);
+		assert.deepEqual(
+			loadCaptionsConfig({
+				CAPTIONS_STT_URL: 'http://a/',
+				CAPTIONS_LLM_URL: 'https://b',
+			}),
+			{
+				sttUrl: 'http://a',
+				sttKey: '',
+				llmUrl: 'https://b',
+				llmKey: '',
+				llmModel: 'nora',
+			},
+		);
+	});
+
+	it('knows only its six languages', () => {
+		assert.ok(isCaptionLanguage('de'));
+		for (const value of ['xx', 'toString', '', null, 3, 'original']) {
+			assert.ok(!isCaptionLanguage(value), String(value));
+		}
+	});
+});
