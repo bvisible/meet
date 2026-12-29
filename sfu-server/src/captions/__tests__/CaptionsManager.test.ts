@@ -133,8 +133,23 @@ class Call {
 		return this.sent
 			.filter((s) => s.to === `socket-${who}` && s.event === 'stt:segment')
 			.map((s) => s.payload.segment as { text: string; isFinal: boolean })
-			.filter((segment) => segment.isFinal)
+			.filter((segment) => segment.isFinal && segment.text)
 			.map((segment) => segment.text);
+	}
+	/** What one person has of `who` on the screen that is not finished. */
+	underWay(who: string, speaker: string): string {
+		let text = '';
+		for (const { to, event, payload } of this.sent) {
+			if (to !== `socket-${who}` || event !== 'stt:segment') continue;
+			const segment = payload.segment as {
+				participantId: string;
+				text: string;
+				isFinal: boolean;
+			};
+			if (segment.participantId === speaker)
+				text = segment.isFinal ? '' : segment.text;
+		}
+		return text;
 	}
 	states(): Array<Record<string, unknown>> {
 		return this.sent
@@ -194,6 +209,96 @@ describe('live captions: who reads and who is read', () => {
 		call.manager.shutdown();
 	});
 
+	it('leaves no « … » behind somebody who withdraws or leaves while they speak', async () => {
+		for (const goes of [
+			(call: Call) => void call.voice('ana', false),
+			(call: Call) => call.media.removePeer('ana'),
+			(call: Call) => call.manager.forgetSocket('socket-ana'),
+		]) {
+			const call = new Call();
+			call.media.addProducer('ana');
+			call.read('ben', 'de');
+			call.voice('ana', true);
+			await settle();
+			call.sound(0, 240, 100);
+			call.sound(0, 900, 25);
+			assert.equal(call.underWay('ben', 'ana'), '...');
+			goes(call);
+			assert.equal(call.underWay('ben', 'ana'), '');
+			call.manager.shutdown();
+		}
+	});
+
+	it('leaves no « … » when the withdrawal comes while the phrase is translated', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		let release: () => void = () => undefined;
+		call.engines.hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		await call.speak(0);
+		assert.equal(call.underWay('ben', 'ana'), '...');
+		call.voice('ana', false);
+		release();
+		await settle();
+		assert.equal(call.underWay('ben', 'ana'), '');
+		call.manager.shutdown();
+	});
+
+	it('asks again when captions come back later: a yes lasts as long as they do', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.media.addProducer('dan');
+		const first = call.read('ben', 'de').session;
+		call.voice('ana', true);
+		call.voice('dan', false);
+		await settle();
+		call.stopReading('ben');
+		call.now += 16_000;
+
+		const again = call.read('ben', 'de');
+		await settle();
+		assert.notEqual(again.session, first);
+		assert.deepEqual(again.voices, []);
+		assert.equal(call.manager.getState(call.ctx('ana')).voice, 'unanswered');
+		assert.equal(
+			call.manager.getState(call.ctx('dan')).voice,
+			'refused',
+			'a no holds for the whole call',
+		);
+		const open = call.media.room().transports.filter((t) => !t.closed);
+		assert.equal(open.length, 0, 'ana is listened to without being asked');
+
+		// her page cannot give the old yes again either
+		assert.throws(
+			() => call.manager.setVoice(call.ctx('ana'), true, first),
+			refusal('session_over'),
+		);
+		call.manager.setVoice(call.ctx('ana'), true, again.session);
+		assert.equal(call.manager.getState(call.ctx('ana')).voice, 'allowed');
+		call.manager.shutdown();
+	});
+
+	it('forgets the yes of a page that is gone, not the one its next connection gave', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		const { session } = call.read('ben', 'de');
+		call.voice('ana', true);
+		// the line drops: the page comes back before the old connection is closed
+		const back = call.ctx('ana', { socketId: 'socket-ana-2' });
+		call.manager.setVoice(back, true, session);
+		call.manager.forgetSocket('socket-ana');
+		assert.equal(call.manager.getState(back).voice, 'allowed');
+		// the page is reloaded
+		call.manager.forgetSocket('socket-ana-2');
+		assert.equal(call.manager.getState(back).voice, 'unanswered');
+		assert.deepEqual(call.states().at(-1)?.voices, []);
+		call.manager.shutdown();
+	});
+
 	it('reads nothing of the sentence during which the person said yes', async () => {
 		const call = new Call();
 		call.media.addProducer('ana');
@@ -238,7 +343,7 @@ describe('live captions: who reads and who is read', () => {
 		call.voice('ana', true);
 		await settle();
 		const transports = call.media.room().transports;
-		call.manager.forgetReader('socket-ben');
+		call.manager.forgetSocket('socket-ben');
 		assert.ok(transports.every((t) => t.closed));
 		assert.equal(call.states().at(-1)?.active, false);
 

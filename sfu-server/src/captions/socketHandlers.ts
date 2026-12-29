@@ -6,7 +6,8 @@
 //
 //   stt:get_state  {}                    where things stand (late joiner, reload)
 //   stt:toggle     {enabled, language}   I read captions, in this language, or not
-//   stt:voice      {allowed}             my own voice may be read, or not
+//   stt:voice      {allowed, session?}   my own voice may be read, or not; with
+//                                        `session`, an earlier yes given again
 //
 // Pushed: `stt:state` to the room, `stt:segment` to each reader.
 
@@ -91,10 +92,14 @@ export function registerCaptionsSocketHandlers(
 		manager.toggle(ctx, data.enabled === true, languageOf(data.language)),
 	);
 	handle('stt:voice', (ctx, data) =>
-		manager.setVoice(ctx, data.allowed === true),
+		manager.setVoice(
+			ctx,
+			data.allowed === true,
+			typeof data.session === 'string' ? data.session : null,
+		),
 	);
 
-	// these two events have their own handlers elsewhere: we only stop reading
-	socket.on('leave_room', () => manager.forgetReader(socket.id));
-	socket.on('disconnect', () => manager.forgetReader(socket.id));
+	// these two events have their own handlers elsewhere: only the captions here
+	socket.on('leave_room', () => manager.forgetSocket(socket.id));
+	socket.on('disconnect', () => manager.forgetSocket(socket.id));
 }

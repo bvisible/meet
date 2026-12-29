@@ -11,6 +11,7 @@
 // This class knows nothing about sockets: socketHandlers.ts drives it.
 
 import type { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import type {
 	ConsumerLike,
 	DirectTransportLike,
@@ -35,6 +36,11 @@ const STALE_MS = 10_000;
 const DRAFT_INTERVAL_MS = 1_200;
 /** This many failures in a row and the readers are told. */
 const FAILURES_BEFORE_NOTICE = 3;
+/**
+ * Captions off for less than this are the same captions: the only reader lost
+ * their connection, or changed their mind. After it everybody is asked again.
+ */
+const SAME_SESSION_MS = 15_000;
 const MAX_VOICES_PER_ROOM = 40;
 const MAX_DELAYS_KEPT = 5_000;
 
@@ -49,6 +55,7 @@ type CaptionsErrorCode =
 	| 'not_allowed'
 	| 'not_in_room'
 	| 'rate_limited'
+	| 'session_over'
 	| 'too_many_voices';
 
 export class CaptionsError extends Error {
@@ -81,6 +88,8 @@ interface CaptionsState {
 	voices: string[];
 	/** False while the engines do not answer. */
 	working: boolean;
+	/** Changes each time captions start: a yes is given for one of them. */
+	session: string | null;
 }
 
 /** The same, plus what concerns the person who asks. */
@@ -114,6 +123,8 @@ interface Voice {
 	participantId: string;
 	name: string;
 	allowed: boolean;
+	/** The page that answered: its yes goes with it. */
+	socketId: string;
 	segmenter: SpeechSegmenter;
 	tap: Tap | null;
 	attaching: boolean;
@@ -132,6 +143,8 @@ type Engine = 'stt' | 'llm';
 interface Room {
 	id: string;
 	startedBy: string | null;
+	session: string | null;
+	endedMs: number;
 	readers: Map<string, Reader>;
 	voices: Map<string, Voice>;
 	/** Failures in a row, per engine: one that works does not hide the other. */
@@ -195,7 +208,7 @@ export class CaptionsManager {
 	): CaptionsView {
 		this.assertUsable(ctx);
 		if (!enabled) {
-			this.forgetReader(ctx.socketId);
+			this.stopReading(ctx.socketId);
 			return this.viewFor(ctx);
 		}
 		// a client from before the translated captions sends no language, and has no
@@ -209,6 +222,7 @@ export class CaptionsManager {
 			language,
 		});
 		if (first) {
+			this.openSession(room);
 			room.startedBy = ctx.name;
 			room.failures = { stt: 0, llm: 0 };
 			this.listenToRoom(room);
@@ -217,10 +231,21 @@ export class CaptionsManager {
 		return this.viewFor(ctx);
 	}
 
-	/** The person says whether their own voice may be read. */
-	setVoice(ctx: CaptionsContext, allowed: boolean): CaptionsView {
+	/**
+	 * The person says whether their own voice may be read. `given` is the session
+	 * a yes was given for, when a page gives it again after a lost connection: it
+	 * is worth nothing for another one.
+	 */
+	setVoice(
+		ctx: CaptionsContext,
+		allowed: boolean,
+		given: string | null = null,
+	): CaptionsView {
 		this.assertUsable(ctx);
 		const room = this.roomFor(ctx.roomId);
+		if (allowed && given !== null && given !== room.session) {
+			throw new CaptionsError('session_over');
+		}
 		let voice = room.voices.get(ctx.participantId);
 		if (!voice) {
 			if (room.voices.size >= MAX_VOICES_PER_ROOM) {
@@ -232,10 +257,11 @@ export class CaptionsManager {
 		const changed = voice.allowed !== allowed;
 		voice.allowed = allowed;
 		voice.name = ctx.name;
+		voice.socketId = ctx.socketId;
 		if (allowed) {
 			this.listenTo(room, voice);
 		} else {
-			this.silence(voice);
+			this.silence(room, voice);
 		}
 		if (changed) this.broadcast(room);
 		return this.viewFor(ctx);
@@ -246,8 +272,19 @@ export class CaptionsManager {
 		return this.viewFor(ctx);
 	}
 
-	/** The socket is gone, or left the call: it no longer reads. */
-	forgetReader(socketId: string): void {
+	/** The socket is gone, or left the call: it neither reads nor is read. */
+	forgetSocket(socketId: string): void {
+		for (const room of this.rooms.values()) {
+			for (const voice of [...room.voices.values()]) {
+				if (voice.socketId !== socketId || !voice.allowed) continue;
+				this.forgetVoice(room, voice);
+				this.broadcast(room);
+			}
+		}
+		this.stopReading(socketId);
+	}
+
+	private stopReading(socketId: string): void {
 		for (const room of this.rooms.values()) {
 			if (!room.readers.delete(socketId)) continue;
 			if (room.readers.size === 0) this.stopListening(room);
@@ -267,6 +304,8 @@ export class CaptionsManager {
 			room = {
 				id: roomId,
 				startedBy: null,
+				session: null,
+				endedMs: 0,
 				readers: new Map(),
 				voices: new Map(),
 				failures: { stt: 0, llm: 0 },
@@ -290,6 +329,7 @@ export class CaptionsManager {
 						.map((voice) => voice.participantId)
 				: [],
 			working: !room || this.working(room),
+			session: room?.session ?? null,
 		};
 	}
 
@@ -308,6 +348,15 @@ export class CaptionsManager {
 		this.notifier?.emitToRoom(room.id, 'stt:state', this.stateOf(room));
 	}
 
+	/** Captions start: a yes given for earlier ones, now over, is forgotten. */
+	private openSession(room: Room): void {
+		if (room.session && this.now() - room.endedMs < SAME_SESSION_MS) return;
+		room.session = randomUUID();
+		for (const voice of [...room.voices.values()]) {
+			if (voice.allowed) this.forgetVoice(room, voice);
+		}
+	}
+
 	private listenToRoom(room: Room): void {
 		for (const voice of room.voices.values()) this.listenTo(room, voice);
 		if (!this.timer) {
@@ -317,8 +366,9 @@ export class CaptionsManager {
 	}
 
 	private stopListening(room: Room): void {
-		for (const voice of room.voices.values()) this.silence(voice);
+		for (const voice of room.voices.values()) this.silence(room, voice);
 		this.report(room);
+		room.endedMs = this.now();
 		room.startedBy = null;
 		room.failures = { stt: 0, llm: 0 };
 		this.broadcast(room);
@@ -329,16 +379,20 @@ export class CaptionsManager {
 		const room = this.rooms.get(roomId);
 		const voice = room?.voices.get(peerId);
 		if (!room || !voice) return;
-		this.silence(voice);
-		room.voices.delete(peerId);
+		this.forgetVoice(room, voice);
 		if (voice.allowed) this.broadcast(room);
+	}
+
+	private forgetVoice(room: Room, voice: Voice): void {
+		this.silence(room, voice);
+		room.voices.delete(voice.participantId);
 	}
 
 	private dropRoom(roomId: string): void {
 		const room = this.rooms.get(roomId);
 		if (!room) return;
 		this.rooms.delete(roomId);
-		for (const voice of room.voices.values()) this.silence(voice);
+		for (const voice of room.voices.values()) this.silence(room, voice);
 		if (room.readers.size > 0) this.report(room);
 		room.readers.clear();
 		this.stopTimerWhenIdle();
@@ -379,6 +433,7 @@ export class CaptionsManager {
 			participantId: ctx.participantId,
 			name: ctx.name,
 			allowed: false,
+			socketId: ctx.socketId,
 			segmenter: new SpeechSegmenter({
 				onStart: () => this.showSpeaking(room, voice),
 				onPhrase: (phrase) => this.enqueue(room, voice, phrase),
@@ -487,7 +542,11 @@ export class CaptionsManager {
 	}
 
 	/** The voice is no longer read: what was under way is forgotten. */
-	private silence(voice: Voice): void {
+	private silence(room: Room, voice: Voice): void {
+		// nothing more will come: take away the « … » of what was under way
+		if (voice.tap || voice.pending > 0) {
+			this.sendTo(room, voice, () => true, '', true, null);
+		}
 		voice.epoch++;
 		voice.segmenter.discard();
 		const tap = voice.tap;
