@@ -154,6 +154,29 @@ describe('cutting speech into phrases', () => {
 		assert.ok(Math.abs(msOf(mic.phrases[0]) - 1200) <= 40);
 	});
 
+	it('starts at the next pause when it opens in the middle of a sentence', () => {
+		const cut = new Microphone();
+		cut.segmenter.awaitPause(cut.now);
+		cut.sound(1200).quiet(700).sound(1000).quiet(800);
+		assert.equal(cut.phrases.length, 1);
+		// 1 s of voice and its edges: nothing of the sentence under way
+		assert.ok(msOf(cut.phrases[0]) <= 1540, `${msOf(cut.phrases[0])} ms`);
+
+		// somebody who stays silent, then speaks, loses nothing
+		const muted = new Microphone();
+		muted.segmenter.awaitPause(muted.now);
+		muted.nothing(3000).sound(1000).quiet(800);
+		assert.equal(muted.phrases.length, 1);
+		assert.ok(msOf(muted.phrases[0]) >= 1000);
+
+		// somebody who never breathes is read all the same
+		const breathless = new Microphone();
+		breathless.segmenter.awaitPause(breathless.now);
+		breathless.sound(9000).quiet(800);
+		assert.equal(breathless.phrases.length, 1);
+		assert.ok(msOf(breathless.phrases[0]) >= 3800);
+	});
+
 	it('gives the phrase so far for a draft, and forgets it when told to', () => {
 		const mic = new Microphone();
 		assert.equal(mic.segmenter.snapshot(), null);

@@ -103,6 +103,7 @@ class Call {
 	async speak(index: number, ms = 1000): Promise<void> {
 		const consumer = this.media.consumers()[index];
 		assert.ok(consumer, `microphone ${index} is not listened to`);
+		this.sound(index, 240, 100);
 		this.sound(index, ms, 25);
 		this.sound(index, 700, 100);
 		await settle();
@@ -190,6 +191,21 @@ describe('live captions: who reads and who is read', () => {
 
 		// turning captions on is not a yes for one's own voice either
 		assert.equal(call.manager.getState(call.ctx('ben')).voice, 'unanswered');
+		call.manager.shutdown();
+	});
+
+	it('reads nothing of the sentence during which the person said yes', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		call.sound(0, 900, 25); // the end of what ana was saying
+		call.sound(0, 700, 100);
+		await settle();
+		assert.equal(call.engines.heard, 0);
+		await call.speak(0);
+		assert.deepEqual(call.screen('ben'), ['[de] Bonjour à tous']);
 		call.manager.shutdown();
 	});
 

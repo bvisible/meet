@@ -31,6 +31,10 @@ const LONG_PHRASE_PAUSE_MS = 200;
 const MAX_PHRASE_MS = 15_000;
 /** Less voice than this is a cough or a click, not a phrase. */
 const MIN_VOICE_MS = 250;
+/** Opened in the middle of a sentence: a silence this long is its end. */
+const OPENING_PAUSE_MS = 200;
+/** Somebody who never breathes is read all the same after this. */
+const MAX_OPENING_WAIT_MS = 5_000;
 /** A hole longer than this inside a phrase is not filled any further. */
 const MAX_FILL_SAMPLES = 1_000 * SAMPLES_PER_MS;
 
@@ -77,6 +81,8 @@ export class SpeechSegmenter {
 	private lastVoiceMs = 0;
 	private voiceMs = 0;
 	private count = 0;
+	/** Set while the sentence under way at the opening is let go. */
+	private opening: { sinceMs: number; lastVoiceMs: number } | null = null;
 
 	constructor(options: SpeechSegmenterOptions) {
 		this.options = options;
@@ -85,6 +91,16 @@ export class SpeechSegmenter {
 	/** Number of the phrase under way, null between two phrases. */
 	get current(): number | null {
 		return this.speaking && this.announced ? this.count + 1 : null;
+	}
+
+	/**
+	 * Reading starts now, maybe in the middle of a sentence: what is left of it
+	 * is let go. Half a word is recognised as another one, and the person had not
+	 * agreed yet when they began it.
+	 */
+	awaitPause(nowMs: number): void {
+		this.discard();
+		this.opening = { sinceMs: nowMs, lastVoiceMs: nowMs };
 	}
 
 	pushRtp(packet: Buffer, nowMs: number, audioLevelExtensionId?: number): void {
@@ -105,7 +121,13 @@ export class SpeechSegmenter {
 			atMs: nowMs,
 		});
 
-		if (this.isVoice(rtp.audioLevel, rtp.voice, rtp.payload.length)) {
+		const voice = this.isVoice(rtp.audioLevel, rtp.voice, rtp.payload.length);
+		if (this.opening) {
+			if (voice) this.opening.lastVoiceMs = nowMs;
+			this.packets = [];
+			return;
+		}
+		if (voice) {
 			if (!this.speaking) {
 				this.speaking = true;
 				this.announced = false;
@@ -126,6 +148,13 @@ export class SpeechSegmenter {
 
 	/** Ends a phrase by the clock: a muted microphone sends nothing at all. */
 	tick(nowMs: number): void {
+		if (
+			this.opening &&
+			(nowMs - this.opening.lastVoiceMs >= OPENING_PAUSE_MS ||
+				nowMs - this.opening.sinceMs >= MAX_OPENING_WAIT_MS)
+		) {
+			this.opening = null;
+		}
 		if (!this.speaking) return;
 		const length = nowMs - this.startedMs;
 		const silence = nowMs - this.lastVoiceMs;

@@ -406,6 +406,8 @@ export class CaptionsManager {
 
 	private listenTo(room: Room, voice: Voice): void {
 		if (!this.wanted(room, voice)) return;
+		// this microphone was open before: somebody may be in mid-sentence
+		if (!voice.tap && !voice.attaching) voice.segmenter.awaitPause(this.now());
 		for (const producer of this.media.getPeerAudioProducers(
 			room.id,
 			voice.participantId,
