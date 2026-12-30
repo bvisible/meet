@@ -8,4 +8,4 @@ This file names what a comment cannot reach.
 | File | What we changed, and why |
 |---|---|
 | `sfu-server/package.json` | JSON has no comments. The scripts `seance-smoke` and `test`: the tests of `src/seance` and `src/captions` run with `node --test`; upstream has none for the call server. |
-| `sfu-server/.env.example` | The blocks `SEANCE_*` and `CAPTIONS_*`: the variables our two modules read. Upstream's lines are untouched. |
+| `sfu-server/.env.example` | The blocks `JWT_SECRET_PREVIOUS` / `SFU_ACCEPT_SHARED_SECRET`, `SEANCE_*` and `CAPTIONS_*`: the variables our own code reads. Upstream's lines are untouched. |

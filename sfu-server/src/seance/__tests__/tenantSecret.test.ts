@@ -12,6 +12,7 @@ import {
 import { START_TOKEN_TYPE, verifyStartToken } from '../tokens';
 
 const MASTER = 'the-secret-of-the-sfu';
+const RENEWED = 'the-renewed-secret-of-the-sfu';
 const A = 'client-a.example';
 const B = 'client-b.example';
 
@@ -41,6 +42,7 @@ function socketWith(token: string) {
 
 afterEach(() => {
 	delete process.env.SFU_ACCEPT_SHARED_SECRET;
+	delete process.env.JWT_SECRET_PREVIOUS;
 });
 
 describe('the secret of a tenant', () => {
@@ -130,10 +132,107 @@ describe('a connection token', () => {
 	});
 });
 
+// The secret of the SFU is renewed: JWT_SECRET is the new one, JWT_SECRET_PREVIOUS the one the instances still derive from.
+describe('while the secret of the SFU is being renewed', () => {
+	const verify = (token: string) =>
+		verifyTenantToken<jwt.JwtPayload>(token, RENEWED);
+
+	it('a tenant that has its new secret and one that has not yet are both accepted', () => {
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		assert.equal(verify(connection(A, tenantSecret(RENEWED, A))).tenant, A);
+		assert.equal(verify(connection(B, tenantSecret(MASTER, B))).tenant, B);
+	});
+
+	it('without the previous one named, only the new secret counts', () => {
+		assert.throws(
+			() => verify(connection(B, tenantSecret(MASTER, B))),
+			/invalid signature/,
+		);
+	});
+
+	it('neither secret of one tenant signs for another', () => {
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		for (const master of [RENEWED, MASTER]) {
+			assert.throws(
+				() => verify(connection(B, tenantSecret(master, A))),
+				/invalid signature/,
+			);
+		}
+	});
+
+	it('the secret the instances once shared is the previous one, never the new one', () => {
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		assert.equal(verify(connection(A, MASTER)).tenant, A);
+		assert.throws(() => verify(connection(A, RENEWED)), /invalid signature/);
+		assert.throws(
+			() => verify(connection(undefined, RENEWED)),
+			/invalid signature/,
+		);
+	});
+
+	it('the two ends are closed apart: the shared secret first, the previous one last', () => {
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		process.env.SFU_ACCEPT_SHARED_SECRET = '0';
+		assert.throws(() => verify(connection(A, MASTER)), /invalid signature/);
+		assert.equal(verify(connection(A, tenantSecret(MASTER, A))).tenant, A);
+		delete process.env.JWT_SECRET_PREVIOUS;
+		assert.throws(
+			() => verify(connection(A, tenantSecret(MASTER, A))),
+			/invalid signature/,
+		);
+		assert.equal(verify(connection(A, tenantSecret(RENEWED, A))).tenant, A);
+	});
+
+	it('an empty previous secret, or the same one twice, opens nothing', () => {
+		for (const nothing of ['', '   ']) {
+			process.env.JWT_SECRET_PREVIOUS = nothing;
+			assert.throws(
+				() => verify(connection(A, tenantSecret(nothing, A))),
+				/invalid signature/,
+			);
+			assert.throws(
+				() => verify(connection(A, tenantSecret('', A))),
+				/invalid signature/,
+			);
+		}
+		process.env.JWT_SECRET_PREVIOUS = RENEWED;
+		assert.throws(
+			() => verify(connection(A, tenantSecret(MASTER, A))),
+			/invalid signature/,
+		);
+	});
+
+	it('a token that has expired is not rescued by either', () => {
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		const exp = Math.floor(Date.now() / 1000) - 60;
+		for (const secret of [
+			tenantSecret(RENEWED, A),
+			tenantSecret(MASTER, A),
+			MASTER,
+		]) {
+			assert.throws(
+				() => verify(connection(A, secret, { exp })),
+				jwt.TokenExpiredError,
+			);
+		}
+	});
+
+	it('someone in a call keeps it when their instance changes its secret', () => {
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		const auth = new AuthManager(RENEWED);
+		const socket = socketWith(connection(A, tenantSecret(MASTER, A)));
+		assert.equal(auth.authenticateSocket(socket), true);
+		auth.ensurePresenceAccess(socket);
+		auth.updateSocketToken(socket, connection(A, tenantSecret(RENEWED, A)));
+		auth.ensurePresenceAccess(socket);
+		auth.cleanupSocket(socket);
+	});
+});
+
 describe('a séance token', () => {
-	it('is verified with the secret of its tenant too', () => {
+	const start = (secret: string) => {
 		const now = Math.floor(Date.now() / 1000);
-		const token = jwt.sign(
+		return jwt.sign(
 			{
 				aud: 'neoffice-seance',
 				scope: 'seance',
@@ -146,11 +245,22 @@ describe('a séance token', () => {
 				iat: now,
 				exp: now + 120,
 			},
-			tenantSecret(MASTER, A),
+			secret,
 			{ algorithm: 'HS256', header: { alg: 'HS256', typ: START_TOKEN_TYPE } },
 		);
+	};
+
+	it('is verified with the secret of its tenant too', () => {
 		process.env.SFU_ACCEPT_SHARED_SECRET = '0';
-		const claims = verifyStartToken(token, MASTER);
+		const claims = verifyStartToken(start(tenantSecret(MASTER, A)), MASTER);
 		assert.equal(claims.tenant, A);
+	});
+
+	it('follows the renewal of the secret of the SFU as a call does', () => {
+		process.env.SFU_ACCEPT_SHARED_SECRET = '0';
+		const before = start(tenantSecret(MASTER, A));
+		assert.throws(() => verifyStartToken(before, RENEWED));
+		process.env.JWT_SECRET_PREVIOUS = MASTER;
+		assert.equal(verifyStartToken(before, RENEWED).tenant, A);
 	});
 });
