@@ -22,8 +22,8 @@ const SAMPLES_PER_MS = OPUS_SAMPLE_RATE / 1000;
 const PRE_ROLL_MS = 300;
 /** Audio kept after the last loud packet: a word ends softly. */
 const POST_ROLL_MS = 200;
-/** A silence this long ends the phrase. */
-const PAUSE_MS = 600;
+/** A silence this long ends the phrase: as on the phone (phone_interpreter, sound.py), where a translation is heard too. */
+const PAUSE_MS = 500;
 /** Past this length, the first short silence ends it: a caption must come out. */
 const LONG_PHRASE_MS = 8_000;
 const LONG_PHRASE_PAUSE_MS = 200;

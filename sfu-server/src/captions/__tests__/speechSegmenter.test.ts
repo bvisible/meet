@@ -91,6 +91,12 @@ describe('cutting speech into phrases', () => {
 		assert.equal(mic.phrases.length, 1);
 	});
 
+	it('ends the phrase after half a second: whoever hears the translation is waiting', () => {
+		const mic = new Microphone();
+		mic.sound(1000).quiet(560).sound(1000).quiet(800);
+		assert.equal(mic.phrases.length, 2);
+	});
+
 	it('ends a long speech at its first short breath, and never waits past 15 s', () => {
 		const breathing = new Microphone();
 		breathing.sound(9000).quiet(260).sound(1000).quiet(800);
