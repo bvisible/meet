@@ -189,6 +189,18 @@ describe('a meeting heard in one’s own language', () => {
 		call.manager.shutdown();
 	});
 
+	it('tells the others whether the person who started it hears or only reads', () => {
+		const call = new Call();
+		assert.equal(call.hears('ben', 'de').startedToHear, true);
+		assert.equal(call.hears('cleo', 'de', false).startedToHear, true);
+		call.manager.toggle(call.ctx('ben'), false, null);
+		call.manager.toggle(call.ctx('cleo'), false, null);
+		assert.equal(call.manager.getState(call.ctx('ana')).startedToHear, false);
+		assert.equal(call.hears('cleo', 'de', false).startedToHear, false);
+		assert.equal(call.hears('ben', 'de').startedToHear, false);
+		call.manager.shutdown();
+	});
+
 	it('makes one voice per language, however many people hear it', async () => {
 		const call = new Call();
 		for (const who of ['r1', 'r2', 'r3']) call.hears(who, 'de');

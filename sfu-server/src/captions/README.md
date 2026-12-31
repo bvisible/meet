@@ -36,11 +36,11 @@ Any other closing is a failure.
 | `stt:get_state` | client | `{}` | the view below |
 | `stt:toggle` | client | `{ enabled, language, hears? }` | the view |
 | `stt:voice` | client | `{ allowed, session?, spokenBy? }` | the view |
-| `stt:state` | SFU, to the room | `active`, `startedBy`, `voices`, `working`, `session`, `speech` | |
+| `stt:state` | SFU, to the room | `active`, `startedBy`, `startedToHear`, `voices`, `working`, `session`, `speech` | |
 | `stt:segment` | SFU, to each reader | `{ roomId, segment }` | |
 | `stt:speech` | SFU, to each one who hears | `{ roomId, participantId, phrase, audio, last }` | |
 
-View: `{ success, available, active, startedBy, voices, working, session, speech,
+View: `{ success, available, active, startedBy, startedToHear, voices, working, session, speech,
 language, hears, voice, spokenBy }`.
 `language` is `original` (as spoken) or one of `fr de it en es pt`; `voice` is
 `allowed`, `refused` or `unanswered`. A refusal is `{ success: false, error }`:

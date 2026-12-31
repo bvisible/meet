@@ -93,6 +93,8 @@ interface CaptionsState {
 	active: boolean;
 	/** Who turned captions on first, while they are on. */
 	startedBy: string | null;
+	/** That person asked to hear the translation, not only to read: the others are told which. */
+	startedToHear: boolean;
 	/** The participants whose voice is read. */
 	voices: string[];
 	/** False while the engines do not answer. */
@@ -161,6 +163,7 @@ type Engine = 'stt' | 'llm' | 'speech';
 interface Room {
 	id: string;
 	startedBy: string | null;
+	startedToHear: boolean;
 	session: string | null;
 	endedMs: number;
 	readers: Map<string, Reader>;
@@ -252,6 +255,7 @@ export class CaptionsManager {
 		if (first) {
 			this.openSession(room);
 			room.startedBy = ctx.name;
+			room.startedToHear = room.readers.get(ctx.socketId)?.hears ?? false;
 			room.failures = { stt: 0, llm: 0, speech: 0 };
 			this.listenToRoom(room);
 			this.broadcast(room);
@@ -334,6 +338,7 @@ export class CaptionsManager {
 			room = {
 				id: roomId,
 				startedBy: null,
+				startedToHear: false,
 				session: null,
 				endedMs: 0,
 				readers: new Map(),
@@ -356,6 +361,7 @@ export class CaptionsManager {
 		return {
 			active: !!room && room.readers.size > 0,
 			startedBy: room && room.readers.size > 0 ? room.startedBy : null,
+			startedToHear: !!room && room.readers.size > 0 && room.startedToHear,
 			voices: room
 				? [...room.voices.values()]
 						.filter((voice) => voice.allowed)
@@ -410,6 +416,7 @@ export class CaptionsManager {
 		this.report(room);
 		room.endedMs = this.now();
 		room.startedBy = null;
+		room.startedToHear = false;
 		room.failures = { stt: 0, llm: 0, speech: 0 };
 		this.broadcast(room);
 		this.stopTimerWhenIdle();
