@@ -52,6 +52,7 @@ const client = () =>
 		llmUrl: base,
 		llmKey: 'model-key',
 		llmModel: 'nora',
+		speakUrl: null,
 	});
 
 describe('the calls to the engines', () => {
@@ -148,6 +149,7 @@ describe('the addresses of the engines', () => {
 				llmUrl: 'https://b',
 				llmKey: '',
 				llmModel: 'nora',
+				speakUrl: null,
 			},
 		);
 	});

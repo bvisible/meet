@@ -12,6 +12,8 @@ export interface CaptionsConfig {
 	llmUrl: string;
 	llmKey: string;
 	llmModel: string;
+	/** WebSocket address of the voice (speech.ts). Without it, captions are read and not heard. */
+	speakUrl: string | null;
 }
 
 /** Returns null when an address is missing or is not http(s). */
@@ -31,5 +33,8 @@ export function loadCaptionsConfig(
 		llmUrl,
 		llmKey: env.CAPTIONS_LLM_KEY ?? '',
 		llmModel: env.CAPTIONS_LLM_MODEL || 'nora',
+		speakUrl: /^wss?:\/\//.test((env.CAPTIONS_SPEAK_URL ?? '').trim())
+			? (env.CAPTIONS_SPEAK_URL ?? '').trim()
+			: null,
 	};
 }

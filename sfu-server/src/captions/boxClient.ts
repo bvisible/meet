@@ -5,6 +5,7 @@
 
 import type { Buffer } from 'node:buffer';
 import type { CaptionsConfig } from './config';
+import { type SpokenBy, sayAloud } from './speech';
 
 const STT_TIMEOUT_MS = 8_000;
 const LLM_TIMEOUT_MS = 8_000;
@@ -42,6 +43,12 @@ export function isCaptionLanguage(value: unknown): value is CaptionLanguage {
 export interface CaptionEngines {
 	transcribe(audio: Buffer): Promise<string>;
 	translate(text: string, language: CaptionLanguage): Promise<string>;
+	/** 16-bit sound at 16 kHz, as it is made. Absent: captions are read, not heard. */
+	speak?(
+		text: string,
+		voice: SpokenBy,
+		language: CaptionLanguage,
+	): AsyncIterable<Buffer>;
 }
 
 export function translationPrompt(language: CaptionLanguage): string {
@@ -95,9 +102,15 @@ const EXAMPLES: Record<
 
 export class BoxClient implements CaptionEngines {
 	private readonly config: CaptionsConfig;
+	readonly speak?: CaptionEngines['speak'];
 
 	constructor(config: CaptionsConfig) {
 		this.config = config;
+		const { speakUrl } = config;
+		if (speakUrl) {
+			this.speak = (text, voice, language) =>
+				sayAloud(speakUrl, text, voice, language);
+		}
 	}
 
 	async transcribe(audio: Buffer): Promise<string> {

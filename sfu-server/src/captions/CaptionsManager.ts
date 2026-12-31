@@ -8,9 +8,13 @@
 // per language being read (not once per reader). Nothing is written to disk and
 // nothing said is ever logged: only counts and delays are.
 //
+// A reader may also hear the translation, said by one of our two voices: one
+// phrase after the other in each language, so that two people never talk at once in
+// somebody's ear. The text never waits for the voice.
+//
 // This class knows nothing about sockets: socketHandlers.ts drives it.
 
-import type { Buffer } from 'node:buffer';
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import type {
 	ConsumerLike,
@@ -21,6 +25,7 @@ import type {
 import { loggers } from '../utils/logger';
 import type { CaptionEngines, CaptionLanguage } from './boxClient';
 import { Lane } from './lane';
+import { SPEECH_RATE, type SpokenBy, sameWords } from './speech';
 import { type Phrase, SpeechSegmenter } from './speechSegmenter';
 
 const log = loggers.captions;
@@ -30,6 +35,10 @@ const TICK_INTERVAL_MS = 100;
 /** Calls at once for the whole SFU: the engines also serve the assistant. */
 const STT_LANES = 2;
 const LLM_LANES = 4;
+/** The voice also speaks for the assistant and for the translated phone calls. */
+const SPEECH_LANES = 2;
+/** The next phrase is asked for this long before the one being heard ends: the voice needs it to begin. */
+const SPEECH_LEAD_MS = 300;
 /** A caption that would come out later than this is not worth reading. */
 const STALE_MS = 10_000;
 /** Time between two drafts of a phrase shown in the language it is spoken in. */
@@ -90,13 +99,17 @@ interface CaptionsState {
 	working: boolean;
 	/** Changes each time captions start: a yes is given for one of them. */
 	session: string | null;
+	/** Can a translation be heard? `silent`: the voice does not answer, the text goes on. */
+	speech: 'none' | 'on' | 'silent';
 }
 
 /** The same, plus what concerns the person who asks. */
 export interface CaptionsView extends CaptionsState {
 	available: true;
 	language: ReadingLanguage | null;
+	hears: boolean;
 	voice: 'allowed' | 'refused' | 'unanswered';
+	spokenBy: SpokenBy;
 }
 
 interface CaptionSegment {
@@ -104,6 +117,8 @@ interface CaptionSegment {
 	participantName: string;
 	text: string;
 	isFinal: boolean;
+	/** Said in another language than this one: the reader who hears lowers the person's own voice. */
+	translated: boolean;
 	timestamp: string;
 	segmentStart: number;
 	segmentEnd: number;
@@ -112,6 +127,7 @@ interface CaptionSegment {
 interface Reader {
 	participantId: string;
 	language: ReadingLanguage;
+	hears: boolean;
 }
 
 interface Tap {
@@ -125,6 +141,8 @@ interface Voice {
 	allowed: boolean;
 	/** The page that answered: its yes goes with it. */
 	socketId: string;
+	/** Which of our two voices says what this person said: their own choice, never a guess. */
+	spokenBy: SpokenBy;
 	segmenter: SpeechSegmenter;
 	tap: Tap | null;
 	attaching: boolean;
@@ -138,7 +156,7 @@ interface Voice {
 	rtpFailed: boolean;
 }
 
-type Engine = 'stt' | 'llm';
+type Engine = 'stt' | 'llm' | 'speech';
 
 interface Room {
 	id: string;
@@ -154,6 +172,11 @@ interface Room {
 	/** Shown in the words they were said in, the translation having failed. */
 	untranslated: number;
 	delays: number[];
+	/** What is being said, per language: the next phrase waits for it. */
+	saying: Map<CaptionLanguage, Promise<void>>;
+	/** End of speech to first sound of the translation. */
+	spokenDelays: number[];
+	unspoken: number;
 }
 
 interface CaptionsManagerOptions {
@@ -170,6 +193,8 @@ export class CaptionsManager {
 	private readonly rooms = new Map<string, Room>();
 	private readonly stt = new Lane(STT_LANES);
 	private readonly llm = new Lane(LLM_LANES);
+	private readonly speech = new Lane(SPEECH_LANES);
+	private spokenPhrases = 0;
 	private notifier: CaptionsNotifier | null = null;
 	private timer: NodeJS.Timeout | null = null;
 
@@ -205,6 +230,7 @@ export class CaptionsManager {
 		ctx: CaptionsContext,
 		enabled: boolean,
 		language: ReadingLanguage | null,
+		hears = false,
 	): CaptionsView {
 		this.assertUsable(ctx);
 		if (!enabled) {
@@ -220,11 +246,13 @@ export class CaptionsManager {
 		room.readers.set(ctx.socketId, {
 			participantId: ctx.participantId,
 			language,
+			// as it is spoken, there is nothing to say again
+			hears: hears && language !== ORIGINAL && !!this.engines?.speak,
 		});
 		if (first) {
 			this.openSession(room);
 			room.startedBy = ctx.name;
-			room.failures = { stt: 0, llm: 0 };
+			room.failures = { stt: 0, llm: 0, speech: 0 };
 			this.listenToRoom(room);
 			this.broadcast(room);
 		}
@@ -240,6 +268,7 @@ export class CaptionsManager {
 		ctx: CaptionsContext,
 		allowed: boolean,
 		given: string | null = null,
+		spokenBy: SpokenBy | null = null,
 	): CaptionsView {
 		this.assertUsable(ctx);
 		const room = this.roomFor(ctx.roomId);
@@ -258,6 +287,7 @@ export class CaptionsManager {
 		voice.allowed = allowed;
 		voice.name = ctx.name;
 		voice.socketId = ctx.socketId;
+		if (spokenBy) voice.spokenBy = spokenBy;
 		if (allowed) {
 			this.listenTo(room, voice);
 		} else {
@@ -308,11 +338,14 @@ export class CaptionsManager {
 				endedMs: 0,
 				readers: new Map(),
 				voices: new Map(),
-				failures: { stt: 0, llm: 0 },
+				failures: { stt: 0, llm: 0, speech: 0 },
 				phrases: 0,
 				dropped: 0,
 				untranslated: 0,
 				delays: [],
+				saying: new Map(),
+				spokenDelays: [],
+				unspoken: 0,
 			};
 			this.rooms.set(roomId, room);
 		}
@@ -330,6 +363,11 @@ export class CaptionsManager {
 				: [],
 			working: !room || this.working(room),
 			session: room?.session ?? null,
+			speech: !this.engines?.speak
+				? 'none'
+				: room && room.failures.speech >= FAILURES_BEFORE_NOTICE
+					? 'silent'
+					: 'on',
 		};
 	}
 
@@ -340,6 +378,8 @@ export class CaptionsManager {
 			...this.stateOf(room),
 			available: true,
 			language: room?.readers.get(ctx.socketId)?.language ?? null,
+			hears: room?.readers.get(ctx.socketId)?.hears ?? false,
+			spokenBy: voice?.spokenBy ?? 'woman',
 			voice: !voice ? 'unanswered' : voice.allowed ? 'allowed' : 'refused',
 		};
 	}
@@ -370,7 +410,7 @@ export class CaptionsManager {
 		this.report(room);
 		room.endedMs = this.now();
 		room.startedBy = null;
-		room.failures = { stt: 0, llm: 0 };
+		room.failures = { stt: 0, llm: 0, speech: 0 };
 		this.broadcast(room);
 		this.stopTimerWhenIdle();
 	}
@@ -408,22 +448,34 @@ export class CaptionsManager {
 	/** Counts and delays only: never a word of what was said, nor by whom. */
 	private report(room: Room): void {
 		if (room.phrases + room.dropped === 0) return;
-		const sorted = [...room.delays].sort((a, b) => a - b);
-		const at = (share: number) =>
-			sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))] ??
-			0;
+		const at = (delays: number[], share: number) => {
+			const sorted = [...delays].sort((a, b) => a - b);
+			const index = Math.floor(sorted.length * share);
+			return sorted[Math.min(sorted.length - 1, index)] ?? 0;
+		};
+		if (room.spokenDelays.length + room.unspoken > 0) {
+			log.info(
+				'captions said aloud: %d phrases, %d not said, end of speech to voice %d ms median, %d ms at 90%%',
+				room.spokenDelays.length,
+				room.unspoken,
+				at(room.spokenDelays, 0.5),
+				at(room.spokenDelays, 0.9),
+			);
+		}
 		log.info(
 			'captions off: %d phrases, %d dropped, %d not translated, end of speech to screen %d ms median, %d ms at 90%%',
 			room.phrases,
 			room.dropped,
 			room.untranslated,
-			at(0.5),
-			at(0.9),
+			at(room.delays, 0.5),
+			at(room.delays, 0.9),
 		);
 		room.phrases = 0;
 		room.dropped = 0;
 		room.untranslated = 0;
 		room.delays = [];
+		room.spokenDelays = [];
+		room.unspoken = 0;
 	}
 
 	// ---- microphones -----------------------------------------------------------
@@ -434,6 +486,7 @@ export class CaptionsManager {
 			name: ctx.name,
 			allowed: false,
 			socketId: ctx.socketId,
+			spokenBy: 'woman',
 			segmenter: new SpeechSegmenter({
 				onStart: () => this.showSpeaking(room, voice),
 				onPhrase: (phrase) => this.enqueue(room, voice, phrase),
@@ -646,9 +699,103 @@ export class CaptionsManager {
 					return;
 				}
 				if (!stillWanted()) return;
-				this.sendTo(room, voice, reads, translated, true, phrase);
+				const foreign = !!translated && !sameWords(text, translated);
+				this.sendTo(room, voice, reads, translated, true, phrase, foreign);
 				if (translated) this.measure(room, phrase);
+				if (foreign) this.speak(room, voice, language, translated, phrase);
 			}),
+		);
+	}
+
+	/** The translation is said to those who hear this language, after the one being said. */
+	private speak(
+		room: Room,
+		voice: Voice,
+		language: CaptionLanguage,
+		text: string,
+		phrase: Phrase,
+	): void {
+		const engines = this.engines;
+		if (!engines?.speak) return;
+		const epoch = voice.epoch;
+		const hearing = () =>
+			voice.epoch === epoch && this.wanted(room, voice)
+				? [...room.readers]
+						.filter(
+							([, reader]) =>
+								reader.hears &&
+								reader.language === language &&
+								reader.participantId !== voice.participantId,
+						)
+						.map(([socketId]) => socketId)
+				: [];
+		if (hearing().length === 0) return;
+
+		const work = async () => {
+			// from the first sound to the last: nobody is given the end of a phrase
+			const listeners = hearing();
+			if (listeners.length === 0) return;
+			if (this.now() - phrase.endedMs > STALE_MS) {
+				room.unspoken++;
+				return;
+			}
+			const id = ++this.spokenPhrases;
+			const send = (audio: Buffer, last: boolean, to: string[]) => {
+				for (const socketId of to) {
+					this.notifier?.emitToSocket(socketId, 'stt:speech', {
+						roomId: room.id,
+						participantId: voice.participantId,
+						phrase: id,
+						audio,
+						last,
+					});
+				}
+			};
+			let began = 0;
+			let samples = 0;
+			try {
+				for await (const piece of engines.speak?.(
+					text,
+					voice.spokenBy,
+					language,
+				) ?? []) {
+					const now = new Set(hearing());
+					const still = listeners.filter((socketId) => now.has(socketId));
+					if (still.length === 0) break;
+					if (!began) {
+						began = Date.now();
+						if (room.spokenDelays.length < MAX_DELAYS_KEPT) {
+							room.spokenDelays.push(this.now() - phrase.endedMs);
+						}
+					}
+					samples += piece.length / 2;
+					send(piece, false, still);
+				}
+				this.succeeded(room, 'speech');
+			} catch (error) {
+				if (!began) room.unspoken++;
+				this.failed(room, 'speech', error as Error);
+			} finally {
+				if (began) send(Buffer.alloc(0), true, listeners);
+			}
+			// It is made faster than it is heard: without this, phrases would pile up
+			// in the listeners' ears, where nobody sees that they are late.
+			endsAt = began + (samples / SPEECH_RATE) * 1000;
+		};
+		let endsAt = 0;
+		const before = room.saying.get(language) ?? Promise.resolve();
+		room.saying.set(
+			language,
+			before
+				.then(() => this.speech.run(work))
+				.then(() => {
+					const left = endsAt - SPEECH_LEAD_MS - Date.now();
+					if (left <= 0 || !this.rooms.has(room.id)) return;
+					return new Promise<void>((resolve) => {
+						setTimeout(resolve, left).unref();
+					});
+				})
+				.catch((error) => log.warn('not said: %s', (error as Error).name)),
 		);
 	}
 
@@ -697,6 +844,7 @@ export class CaptionsManager {
 		text: string,
 		isFinal: boolean,
 		phrase: Phrase | null,
+		translated = false,
 	): void {
 		const now = this.now();
 		const segment: CaptionSegment = {
@@ -704,6 +852,7 @@ export class CaptionsManager {
 			participantName: voice.name,
 			text,
 			isFinal,
+			translated,
 			timestamp: new Date(phrase?.startedMs ?? now).toISOString(),
 			segmentStart: phrase?.startedMs ?? now,
 			segmentEnd: phrase?.endedMs ?? now,
@@ -732,15 +881,14 @@ export class CaptionsManager {
 	}
 
 	private succeeded(room: Room, engine: Engine): void {
-		const before = this.working(room);
+		const before = room.failures[engine];
 		room.failures[engine] = 0;
-		if (!before && this.working(room)) this.broadcast(room);
+		if (before >= FAILURES_BEFORE_NOTICE) this.broadcast(room);
 	}
 
 	private failed(room: Room, engine: Engine, error: Error): void {
-		const before = this.working(room);
 		room.failures[engine]++;
-		if (before && !this.working(room)) {
+		if (room.failures[engine] === FAILURES_BEFORE_NOTICE) {
 			log.warn('an engine does not answer (%s): %s', engine, error.message);
 			this.broadcast(room);
 		}

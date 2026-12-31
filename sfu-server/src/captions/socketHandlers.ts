@@ -5,11 +5,16 @@
 // `{ success: false, error: <code> }`; the codes are in CaptionsError.
 //
 //   stt:get_state  {}                    where things stand (late joiner, reload)
-//   stt:toggle     {enabled, language}   I read captions, in this language, or not
-//   stt:voice      {allowed, session?}   my own voice may be read, or not; with
-//                                        `session`, an earlier yes given again
+//   stt:toggle     {enabled, language, hears?}
+//                                        I read captions, in this language, or not;
+//                                        with `hears`, I also hear them said
+//   stt:voice      {allowed, session?, spokenBy?}
+//                                        my own voice may be read, or not; with
+//                                        `session`, an earlier yes given again;
+//                                        `spokenBy`, the voice that speaks for me
 //
-// Pushed: `stt:state` to the room, `stt:segment` to each reader.
+// Pushed: `stt:state` to the room, `stt:segment` to each reader, `stt:speech` to
+// each one who hears.
 
 import type { Socket } from 'socket.io';
 import { loggers } from '../utils/logger';
@@ -21,6 +26,7 @@ import {
 	ORIGINAL,
 	type ReadingLanguage,
 } from './CaptionsManager';
+import { isSpokenBy } from './speech';
 
 const log = loggers.captions;
 
@@ -89,13 +95,19 @@ export function registerCaptionsSocketHandlers(
 
 	handle('stt:get_state', (ctx) => manager.getState(ctx));
 	handle('stt:toggle', (ctx, data) =>
-		manager.toggle(ctx, data.enabled === true, languageOf(data.language)),
+		manager.toggle(
+			ctx,
+			data.enabled === true,
+			languageOf(data.language),
+			data.hears === true,
+		),
 	);
 	handle('stt:voice', (ctx, data) =>
 		manager.setVoice(
 			ctx,
 			data.allowed === true,
 			typeof data.session === 'string' ? data.session : null,
+			isSpokenBy(data.spokenBy) ? data.spokenBy : null,
 		),
 	);
 

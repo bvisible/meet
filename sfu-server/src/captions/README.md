@@ -4,7 +4,8 @@
 Each person in a call can read what the others say, in the language they choose.
 The SFU cuts each microphone into phrases, sends a phrase once to a
 speech-to-text engine, then once per language to a language model, and gives each
-reader the text in their own language.
+reader the text in their own language. A reader who asks for it (`hears`) also
+hears that text, said by one of two voices.
 
 * **No decoding, no extra process.** The Opus packets are wrapped in Ogg as they
   are; the pauses are found with the audio level each packet carries (RFC 6464).
@@ -16,20 +17,31 @@ reader the text in their own language.
 * **The assistant goes first**: two phrases and four translations at once for the
   whole SFU, translations at a lower priority; a phrase older than 10 s is dropped.
 * **A phrase that could not be translated is shown as it was said**, never lost.
+* **One voice at a time in somebody's ear**: in each language a phrase waits for
+  the end of the one being heard. The text never waits, and a voice that does not
+  answer leaves the captions as they are (`speech: silent`).
+* **What was said in the listener's own language is not said again**: they heard it.
 
 Without `CAPTIONS_STT_URL` and `CAPTIONS_LLM_URL` every event answers
 `captions_unavailable` and `/health` says `features.captions: false`. Point them
 at engines you run yourself: what is said in a private meeting goes there.
 
+Without `CAPTIONS_SPEAK_URL` captions are read and not heard (`speech: none`). It
+is a WebSocket address (`ws://…`): it receives `{ text, voice: woman|man, language }`
+and answers with 16-bit mono sound at 16 kHz, as it is made, then closes (1000).
+Any other closing is a failure.
+
 | event | from | payload | answer |
 |---|---|---|---|
 | `stt:get_state` | client | `{}` | the view below |
-| `stt:toggle` | client | `{ enabled, language }` | the view |
-| `stt:voice` | client | `{ allowed }` | the view |
-| `stt:state` | SFU, to the room | `active`, `startedBy`, `voices`, `working` | |
+| `stt:toggle` | client | `{ enabled, language, hears? }` | the view |
+| `stt:voice` | client | `{ allowed, session?, spokenBy? }` | the view |
+| `stt:state` | SFU, to the room | `active`, `startedBy`, `voices`, `working`, `session`, `speech` | |
 | `stt:segment` | SFU, to each reader | `{ roomId, segment }` | |
+| `stt:speech` | SFU, to each one who hears | `{ roomId, participantId, phrase, audio, last }` | |
 
-View: `{ success, available, active, startedBy, voices, working, language, voice }`.
+View: `{ success, available, active, startedBy, voices, working, session, speech,
+language, hears, voice, spokenBy }`.
 `language` is `original` (as spoken) or one of `fr de it en es pt`; `voice` is
 `allowed`, `refused` or `unanswered`. A refusal is `{ success: false, error }`:
 `captions_unavailable`, `e2ee_room`, `language_required` (a client that sends no
@@ -37,4 +49,9 @@ language cannot ask for agreements either), `not_allowed`, `not_in_room`,
 `rate_limited`, `too_many_voices`.
 
 A segment with `isFinal: false` replaces the previous one of the same person; an
-empty final text takes it away.
+empty final text takes it away. `translated` says that it was said in another
+language.
+
+`stt:speech` carries the sound of one phrase in pieces, one phrase after the other;
+`last: true` (no sound) ends it, also when it is cut short. `spokenBy` is `woman` or
+`man`: each person chooses the voice that speaks for them, `woman` until they do.

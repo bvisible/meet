@@ -22,6 +22,7 @@ import {
 	rtpPacket,
 	toneFrequency,
 } from '../../seance/__tests__/helpers';
+import { voiceAt } from './voice';
 
 const TENANT = 'captions.example';
 const MEETING = 'captions-room-1';
@@ -29,6 +30,10 @@ const ANA_PITCH = 330;
 const BEN_PITCH = 880;
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** As long as it takes on a busy machine, and no longer. */
+const until = async (true_: () => boolean, most = 8000) => {
+	for (let waited = 0; !true_() && waited < most; waited += 50) await tick(50);
+};
 
 interface Segment {
 	participantId: string;
@@ -40,6 +45,7 @@ interface Segment {
 interface Person {
 	socket: Socket;
 	finals: Segment[];
+	speech: Array<{ participantId: string; audio: Buffer; last: boolean }>;
 	states: Array<Record<string, unknown>>;
 	speak(packets: Buffer[]): Promise<void>;
 }
@@ -47,6 +53,8 @@ interface Person {
 const clients: Socket[] = [];
 const udp: dgram.Socket[] = [];
 const heardPitches: number[] = [];
+const askedVoice: unknown[] = [];
+let voice: { url: string; close: () => void };
 let engines: HttpServer;
 let http: HttpServer;
 let port = 0;
@@ -99,7 +107,11 @@ async function startEngines(): Promise<string> {
 				)?.[1];
 				answer = {
 					choices: [
-						{ message: { content: `${language}: ${messages.at(-1).content}` } },
+						{
+							message: {
+								content: `${language} words: ${messages.at(-1).content}`,
+							},
+						},
 					],
 				};
 			}
@@ -150,6 +162,8 @@ async function join(
 		if (segment.isFinal && segment.text) finals.push(segment);
 	});
 	socket.on('stt:state', (state) => states.push(state));
+	const speech: Person['speech'] = [];
+	socket.on('stt:speech', (piece) => speech.push(piece));
 	const joined = await ack(socket, 'join_room', {
 		roomId: claims.meeting_id ?? MEETING,
 		userData: { name, userId, is_guest: false },
@@ -187,6 +201,7 @@ async function join(
 	return {
 		socket,
 		finals,
+		speech,
 		states,
 		async speak(packets) {
 			const started = Date.now();
@@ -229,6 +244,11 @@ describe('live captions, end to end', {
 		process.env.RTC_MAX_PORT = '42999';
 		process.env.SFU_LOG_LEVEL = 'error';
 		const url = await startEngines();
+		voice = await voiceAt((socket, asked) => {
+			askedVoice.push(asked);
+			socket.send(Buffer.from([1, 2, 3, 4]));
+			socket.close(1000);
+		});
 
 		// loaded only now: the mediasoup configuration reads the environment at import
 		const { MediasoupManager } = await import(
@@ -252,6 +272,7 @@ describe('live captions, end to end', {
 		const config = loadCaptionsConfig({
 			CAPTIONS_STT_URL: url,
 			CAPTIONS_LLM_URL: url,
+			CAPTIONS_SPEAK_URL: voice.url,
 		});
 		assert.ok(config);
 		const captions = new CaptionsManager({
@@ -286,6 +307,7 @@ describe('live captions, end to end', {
 		for (const socket of udp) socket.close();
 		await stop?.();
 		engines?.close();
+		voice?.close();
 	});
 
 	it('announces what it can do', async () => {
@@ -316,31 +338,51 @@ describe('live captions, end to end', {
 		const on = await ack(cleo.socket, 'stt:toggle', {
 			enabled: true,
 			language: 'de',
+			hears: true,
 		});
 		assert.equal(on.success, true, String(on.error));
 		assert.equal(on.voice, 'unanswered');
+		assert.equal(on.hears, true);
 		await ack(ben.socket, 'stt:toggle', { enabled: true, language: 'en' });
-		const yes = await ack(ana.socket, 'stt:voice', { allowed: true });
+		const yes = await ack(ana.socket, 'stt:voice', {
+			allowed: true,
+			spokenBy: 'man',
+		});
 		assert.deepEqual(yes.voices, ['ana@captions.example']);
-		await tick(150);
+		// Made before anybody speaks: ffmpeg holds this whole process while it runs.
+		const [anaSays, benSays] = [ANA_PITCH, BEN_PITCH].map((pitch) =>
+			realOpusPackets(1.4, pitch),
+		);
+		// The sentence during which Ana says yes is not read: it takes a silence of
+		// 200 ms to know that it is over (OPENING_PAUSE_MS).
+		await tick(700);
 		assert.equal(ben.states.at(-1)?.startedBy, 'Cléo Favre');
 
 		// both speak; only Ana agreed
-		await Promise.all([
-			ana.speak(realOpusPackets(1.4, ANA_PITCH)),
-			ben.speak(realOpusPackets(1.4, BEN_PITCH)),
-		]);
-		await tick(1600);
+		await Promise.all([ana.speak(anaSays), ben.speak(benSays)]);
+		await until(() => cleo.speech.length > 1 && ben.finals.length > 0);
+		await tick(300); // for what should not come
 
 		assert.deepEqual(
 			cleo.finals.map((s) => [s.participantName, s.text]),
-			[['Ana Rossi', 'German: la voix de Ana']],
+			[['Ana Rossi', 'German words: la voix de Ana']],
 		);
 		assert.deepEqual(
 			ben.finals.map((s) => s.text),
-			['English: la voix de Ana'],
+			['English words: la voix de Ana'],
 		);
 		assert.deepEqual(ana.finals, [], 'Ana did not ask to read');
+		assert.deepEqual(askedVoice, [
+			{ text: 'German words: la voix de Ana', voice: 'man', language: 'de' },
+		]);
+		assert.deepEqual(
+			cleo.speech.map((s) => [s.participantId, [...s.audio], s.last]),
+			[
+				['ana@captions.example', [1, 2, 3, 4], false],
+				['ana@captions.example', [], true],
+			],
+		);
+		assert.deepEqual(ben.speech, [], 'Ben asked to read only');
 		assert.equal(heardPitches.length, 1, 'a second voice reached the engine');
 		assert.ok(Math.abs(heardPitches[0] - ANA_PITCH) < 25, `${heardPitches[0]}`);
 	});
