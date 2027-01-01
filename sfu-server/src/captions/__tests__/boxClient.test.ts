@@ -97,6 +97,34 @@ describe('the calls to the engines', () => {
 		assert.match(body.messages[2].content, /Guten Tag/);
 	});
 
+	it('gives a phrase once when the model says it twice', async () => {
+		const once = 'La mando lunedì, pagabile entro 30 giorni.';
+		for (const content of [
+			`${once}[/THINK]${once}`,
+			`[THINK]hmm[/THINK] ${once}`,
+			`${once}</think>`,
+			`${once}${once}`,
+			`${once} ${once}`,
+		]) {
+			answer = {
+				status: 200,
+				body: { choices: [{ message: { content } }] },
+			};
+			assert.equal(await client().translate('x', 'it'), once, content);
+		}
+		// what the person repeated stays repeated
+		answer = {
+			status: 200,
+			body: { choices: [{ message: { content: 'No no' } }] },
+		};
+		assert.equal(await client().translate('Non non', 'it'), 'No no');
+		answer = {
+			status: 200,
+			body: { choices: [{ message: { content: '[/THINK]' } }] },
+		};
+		await assert.rejects(client().translate('x', 'it'), /empty/);
+	});
+
 	it('never takes a translation that did not end by itself', async () => {
 		seen = [];
 		const said = 'Je n’ai toujours pas de code.';

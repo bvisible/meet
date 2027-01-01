@@ -100,6 +100,20 @@ const EXAMPLES: Record<
 	],
 };
 
+/**
+ * Told not to think, the model sometimes closes a thought all the same, and says
+ * its translation before and after it, or twice in a row (3 phrases out of some
+ * 750): it was shown, and said, twice.
+ */
+const THOUGHT = /\[\/?THINK\]|<\/?think>/i;
+const TWICE = /^(.{12,}?)\s*\1$/su;
+
+function saidOnce(answer: string): string {
+	const parts = answer.split(THOUGHT).map((part) => part.trim());
+	const last = parts.filter(Boolean).at(-1) ?? '';
+	return TWICE.exec(last)?.[1] ?? last;
+}
+
 export class BoxClient implements CaptionEngines {
 	private readonly config: CaptionsConfig;
 	readonly speak?: CaptionEngines['speak'];
@@ -173,10 +187,9 @@ export class BoxClient implements CaptionEngines {
 			throw new Error('translation: it did not end');
 		}
 		const content = choice?.message?.content;
-		if (typeof content !== 'string' || !content.trim()) {
-			throw new Error('translation: empty answer');
-		}
-		return content.trim();
+		const caption = typeof content === 'string' ? saidOnce(content) : '';
+		if (!caption) throw new Error('translation: empty answer');
+		return caption;
 	}
 
 	private authorization(key: string): Record<string, string> {

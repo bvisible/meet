@@ -25,6 +25,7 @@ import type {
 import { loggers } from '../utils/logger';
 import type { CaptionEngines, CaptionLanguage } from './boxClient';
 import { Lane } from './lane';
+import { namesAsWritten } from './names';
 import { SPEECH_RATE, type SpokenBy, sameWords } from './speech';
 import { type Phrase, SpeechSegmenter } from './speechSegmenter';
 
@@ -128,6 +129,7 @@ interface CaptionSegment {
 
 interface Reader {
 	participantId: string;
+	name: string;
 	language: ReadingLanguage;
 	hears: boolean;
 }
@@ -248,6 +250,7 @@ export class CaptionsManager {
 		const first = room.readers.size === 0;
 		room.readers.set(ctx.socketId, {
 			participantId: ctx.participantId,
+			name: ctx.name,
 			language,
 			// as it is spoken, there is nothing to say again
 			hears: hears && language !== ORIGINAL && !!this.engines?.speak,
@@ -675,6 +678,7 @@ export class CaptionsManager {
 			return;
 		}
 
+		text = this.withNames(room, voice, text);
 		room.phrases++;
 		const own = (reader: Reader) =>
 			reader.language === ORIGINAL ||
@@ -711,6 +715,32 @@ export class CaptionsManager {
 				if (translated) this.measure(room, phrase);
 				if (foreign) this.speak(room, voice, language, translated, phrase);
 			}),
+		);
+	}
+
+	/** The language this person reads, when they read a translation. */
+	private languageOf(
+		room: Room,
+		participantId: string,
+	): CaptionLanguage | null {
+		for (const reader of room.readers.values()) {
+			if (reader.participantId !== participantId) continue;
+			return reader.language === ORIGINAL ? null : reader.language;
+		}
+		return null;
+	}
+
+	private withNames(room: Room, voice: Voice, text: string): string {
+		const people = [...room.voices.values(), ...room.readers.values()].map(
+			({ name, participantId }) => ({
+				name,
+				reads: this.languageOf(room, participantId),
+			}),
+		);
+		return namesAsWritten(
+			text,
+			people,
+			this.languageOf(room, voice.participantId),
 		);
 	}
 

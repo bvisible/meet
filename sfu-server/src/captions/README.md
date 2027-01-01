@@ -17,6 +17,10 @@ hears that text, said by one of two voices.
 * **The assistant goes first**: two phrases and four translations at once for the
   whole SFU, translations at a lower priority; a phrase older than 10 s is dropped.
 * **A phrase that could not be translated is shown as it was said**, never lost.
+* **The first name of somebody present is written as they write it** (`names.ts`):
+  the recogniser hears « Stéphane » for Stefan. Only when it sounds exactly the same.
+* **The translator gets one phrase at a time.** Told the two before, it put 12
+  phrases right out of 232 and spoilt 3, one of them in the wrong language.
 * **One voice at a time in somebody's ear**: in each language a phrase waits for
   the end of the one being heard. The text never waits, and a voice that does not
   answer leaves the captions as they are (`speech: silent`).

@@ -192,6 +192,25 @@ describe('live captions: who reads and who is read', () => {
 		call.manager.shutdown();
 	});
 
+	it('writes the first name of somebody present as they write it', async () => {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.manager.toggle(call.ctx('ana', { name: 'Ana Roy' }), true, 'fr');
+		call.manager.toggle(
+			call.ctx('ben', { name: 'Stefan Brunner' }),
+			true,
+			'de',
+		);
+		call.manager.toggle(call.ctx('dan', { name: 'Dan' }), true, 'original');
+		call.voice('ana', true);
+		await settle();
+		call.engines.say = 'Bonjour Stéphane';
+		await call.speak(0);
+		assert.deepEqual(call.screen('ben'), ['[de] Bonjour Stefan']);
+		assert.deepEqual(call.screen('dan'), ['Bonjour Stefan']);
+		call.manager.shutdown();
+	});
+
 	it('never listens to somebody who did not say yes', async () => {
 		const call = new Call();
 		call.media.addProducer('ana');
