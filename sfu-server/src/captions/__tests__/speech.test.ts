@@ -126,7 +126,7 @@ class Call {
 		for (const [ms, level] of [
 			[240, 100],
 			[1000, 25],
-			[700, 100],
+			[900, 100],
 		]) {
 			for (let done = 0; done < ms; done += 20) {
 				this.now += 20;

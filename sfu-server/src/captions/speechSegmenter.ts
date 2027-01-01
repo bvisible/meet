@@ -22,13 +22,20 @@ const SAMPLES_PER_MS = OPUS_SAMPLE_RATE / 1000;
 const PRE_ROLL_MS = 300;
 /** Audio kept after the last loud packet: a word ends softly. */
 const POST_ROLL_MS = 200;
-/** A silence this long ends the phrase: as on the phone (phone_interpreter, sound.py), where a translation is heard too. */
-const PAUSE_MS = 500;
-/** Past this length, the first short silence ends it: a caption must come out. */
+/**
+ * A silence this long ends the phrase. Half a second cut more than one phrase in four
+ * in the middle of a sentence, and half a sentence is translated wrong (README.md).
+ */
+const PAUSE_MS = 750;
+/** A silence this long may be the end: the phrase is given at once, so that it is recognised meanwhile. */
+const BREATH_MS = 300;
+/** Past this length a caption must come out: a shorter and shorter silence ends it, */
 const LONG_PHRASE_MS = 8_000;
-const LONG_PHRASE_PAUSE_MS = 200;
+/** down to SHORTEST_PAUSE_MS from this length on. */
+const VERY_LONG_PHRASE_MS = 9_000;
+const SHORTEST_PAUSE_MS = 250;
 /** Somebody who never breathes is cut here. */
-const MAX_PHRASE_MS = 15_000;
+const MAX_PHRASE_MS = 20_000;
 /** Less voice than this is a cough or a click, not a phrase. */
 const MIN_VOICE_MS = 250;
 /** Opened in the middle of a sentence: a silence this long is its end. */
@@ -46,6 +53,14 @@ const VOICE_ABOVE_FLOOR = 12;
 const LOWEST_THRESHOLD = -58;
 // Without the audio-level extension, a packet this big carries speech.
 const FALLBACK_VOICE_MIN_BYTES = 30;
+
+function pauseAfter(phraseMs: number): number {
+	const share =
+		(phraseMs - LONG_PHRASE_MS) / (VERY_LONG_PHRASE_MS - LONG_PHRASE_MS);
+	return (
+		PAUSE_MS - (PAUSE_MS - SHORTEST_PAUSE_MS) * Math.min(1, Math.max(0, share))
+	);
+}
 
 interface HeldPacket {
 	payload: Buffer;
@@ -67,6 +82,11 @@ export interface Phrase {
 interface SpeechSegmenterOptions {
 	/** Enough voice was heard: a phrase is under way. */
 	onStart?: (index: number) => void;
+	/**
+	 * The person is silent, maybe only for a breath. If they say nothing more,
+	 * `onPhrase` gives this very object; if they go on, it is worth nothing.
+	 */
+	onBreath?: (phrase: Phrase) => void;
 	onPhrase: (phrase: Phrase) => void;
 }
 
@@ -81,6 +101,8 @@ export class SpeechSegmenter {
 	private lastVoiceMs = 0;
 	private voiceMs = 0;
 	private count = 0;
+	/** What `onBreath` gave, until the person goes on. */
+	private breath: Phrase | null = null;
 	/** Set while the sentence under way at the opening is let go. */
 	private opening: { sinceMs: number; lastVoiceMs: number } | null = null;
 
@@ -134,6 +156,7 @@ export class SpeechSegmenter {
 				this.startedMs = nowMs;
 				this.voiceMs = 0;
 			}
+			this.breath = null;
 			this.lastVoiceMs = nowMs;
 			this.voiceMs += samples / SAMPLES_PER_MS;
 			if (!this.announced && this.voiceMs >= MIN_VOICE_MS) {
@@ -158,8 +181,12 @@ export class SpeechSegmenter {
 		if (!this.speaking) return;
 		const length = nowMs - this.startedMs;
 		const silence = nowMs - this.lastVoiceMs;
-		const pause = length >= LONG_PHRASE_MS ? LONG_PHRASE_PAUSE_MS : PAUSE_MS;
-		if (silence >= pause || length >= MAX_PHRASE_MS) this.close(nowMs);
+		if (silence >= pauseAfter(length) || length >= MAX_PHRASE_MS) {
+			this.close(nowMs);
+		} else if (silence >= BREATH_MS && this.announced && !this.breath) {
+			this.breath = this.phraseSoFar();
+			this.options.onBreath?.(this.breath);
+		}
 	}
 
 	/** The phrase so far, for a draft (null when none is under way). */
@@ -179,27 +206,34 @@ export class SpeechSegmenter {
 	discard(): void {
 		this.speaking = false;
 		this.announced = false;
+		this.breath = null;
 		this.packets = [];
 		this.lastSequence = null;
 	}
 
-	private close(nowMs: number): void {
-		const announced = this.announced;
+	/** From before the first loud packet to just after the last one. */
+	private phraseSoFar(): Phrase {
 		const until = this.lastVoiceMs + POST_ROLL_MS;
-		const kept = this.packets.filter((packet) => packet.atMs <= until);
+		return {
+			index: this.count + 1,
+			audio: this.toOgg(this.packets.filter((packet) => packet.atMs <= until)),
+			startedMs: this.startedMs,
+			endedMs: this.lastVoiceMs,
+		};
+	}
+
+	private close(nowMs: number): void {
+		const phrase = this.announced ? (this.breath ?? this.phraseSoFar()) : null;
+		const until = this.lastVoiceMs + POST_ROLL_MS;
 		this.speaking = false;
 		this.announced = false;
+		this.breath = null;
 		// what follows the last word may already be the breath before the next one
 		this.packets = this.packets.filter((packet) => packet.atMs > until);
 		this.trimPreRoll(nowMs);
-		if (!announced) return;
+		if (!phrase) return;
 		this.count++;
-		this.options.onPhrase({
-			index: this.count,
-			audio: this.toOgg(kept),
-			startedMs: this.startedMs,
-			endedMs: this.lastVoiceMs,
-		});
+		this.options.onPhrase(phrase);
 	}
 
 	private trimPreRoll(nowMs: number): void {

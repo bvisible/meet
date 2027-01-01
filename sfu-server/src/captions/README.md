@@ -9,6 +9,12 @@ hears that text, said by one of two voices.
 
 * **No decoding, no extra process.** The Opus packets are wrapped in Ogg as they
   are; the pauses are found with the audio level each packet carries (RFC 6464).
+* **A phrase ends after 0.75 s of silence**, less and less from 8 s of speech on
+  (0.25 s at 9 s), 20 s at most. It is recognised from 0.3 s of silence on, and that
+  is thrown away if the person goes on: waiting longer costs the readers nothing.
+  Counted on 200 recorded turns: with 0.5 s, 118 phrases out of 350 were cut in the
+  middle of a sentence, now 63 out of 282. The price: in a long speech, one phrase in
+  ten is 1.7 s longer than before.
 * **Nobody is read without saying yes** (`stt:voice`), and only while somebody
   reads. Turning captions on for oneself is not a yes for one's own voice.
 * **Nothing is kept.** No file, no text in a log: only counts and delays

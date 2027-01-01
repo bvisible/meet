@@ -19,8 +19,10 @@ class Microphone {
 	now = 1_000_000;
 	readonly phrases: Phrase[] = [];
 	readonly starts: number[] = [];
+	readonly breaths: Phrase[] = [];
 	readonly segmenter = new SpeechSegmenter({
 		onStart: (index) => this.starts.push(index),
+		onBreath: (phrase) => this.breaths.push(phrase),
 		onPhrase: (phrase) => this.phrases.push(phrase),
 	});
 	private sequence = 65_500; // wraps during the tests
@@ -87,28 +89,69 @@ describe('cutting speech into phrases', () => {
 
 	it('does not cut at a hesitation', () => {
 		const mic = new Microphone();
-		mic.sound(1000).quiet(400).sound(1000).quiet(800);
+		mic.sound(1000).quiet(700).sound(1000).quiet(900);
 		assert.equal(mic.phrases.length, 1);
 	});
 
-	it('ends the phrase after half a second: whoever hears the translation is waiting', () => {
+	it('ends the phrase after 0.75 s: whoever hears the translation is waiting', () => {
 		const mic = new Microphone();
-		mic.sound(1000).quiet(560).sound(1000).quiet(800);
+		mic.sound(1000).quiet(800).sound(1000).quiet(900);
 		assert.equal(mic.phrases.length, 2);
 	});
 
-	it('ends a long speech at its first short breath, and never waits past 15 s', () => {
-		const breathing = new Microphone();
-		breathing.sound(9000).quiet(260).sound(1000).quiet(800);
-		assert.equal(breathing.phrases.length, 2);
+	it('asks for a shorter and shorter breath after 8 s, and never waits past 20 s', () => {
+		const phrasesAfter = (voiceMs: number, breathMs: number) =>
+			new Microphone().sound(voiceMs).quiet(breathMs).sound(1000).quiet(900)
+				.phrases.length;
+		assert.equal(phrasesAfter(7000, 600), 1, 'not long yet');
+		assert.equal(phrasesAfter(8200, 300), 1, 'a hesitation is no end yet');
+		assert.equal(phrasesAfter(8200, 520), 2);
+		assert.equal(phrasesAfter(9000, 300), 2, 'a caption must come out');
 
 		const breathless = new Microphone();
-		breathless.sound(40_000).quiet(800);
+		breathless.sound(50_000).quiet(900);
 		assert.equal(breathless.phrases.length, 3);
-		assert.ok(breathless.phrases.every((p) => msOf(p) <= 15_400));
+		assert.ok(breathless.phrases.every((p) => msOf(p) <= 20_400));
 		// no sound is lost at a forced cut
 		const total = breathless.phrases.reduce((sum, p) => sum + msOf(p), 0);
-		assert.ok(total >= 40_000, `only ${total} ms kept`);
+		assert.ok(total >= 50_000, `only ${total} ms kept`);
+	});
+
+	it('gives the phrase at the beginning of the silence, and the very same at its end', () => {
+		const mic = new Microphone();
+		mic.sound(1000).quiet(240);
+		assert.equal(mic.breaths.length, 0);
+		mic.quiet(200);
+		assert.equal(mic.breaths.length, 1);
+		assert.equal(mic.phrases.length, 0);
+		mic.quiet(500);
+		assert.equal(mic.breaths.length, 1, 'once for a silence');
+		assert.equal(mic.phrases[0], mic.breaths[0]);
+		assert.ok(Math.abs(msOf(mic.phrases[0]) - 1200) <= 40);
+
+		// the clock alone ends a silence during which nothing is sent
+		const muted = new Microphone();
+		muted.sound(1000).nothing(900);
+		assert.equal(muted.breaths.length, 1);
+		assert.equal(muted.phrases[0], muted.breaths[0]);
+	});
+
+	it('gives another one when the person goes on', () => {
+		const mic = new Microphone();
+		mic.sound(1000).quiet(500).sound(600).quiet(900);
+		assert.equal(mic.breaths.length, 2);
+		assert.equal(mic.phrases.length, 1);
+		assert.equal(mic.phrases[0], mic.breaths[1]);
+		assert.ok(msOf(mic.phrases[0]) >= 2100, 'the beginning is lost');
+
+		// a cough, or somebody who takes their yes back
+		const cough = new Microphone();
+		cough.sound(160).quiet(900);
+		const gone = new Microphone();
+		gone.sound(1000).quiet(100);
+		gone.segmenter.discard();
+		gone.quiet(900);
+		assert.deepEqual([cough.breaths.length, gone.breaths.length], [0, 0]);
 	});
 
 	it('ignores a cough, and says nothing about it', () => {
@@ -125,7 +168,7 @@ describe('cutting speech into phrases', () => {
 
 	it('fills lost packets with silence, up to a second', () => {
 		const mic = new Microphone();
-		mic.sound(600).nothing(300).sound(600).quiet(800);
+		mic.sound(600).nothing(300).sound(600).quiet(900);
 		assert.equal(mic.phrases.length, 1);
 		assert.ok(Math.abs(msOf(mic.phrases[0]) - (1500 + 200)) <= 40);
 	});
@@ -156,14 +199,14 @@ describe('cutting speech into phrases', () => {
 			level: { value: 20, voice: true },
 		});
 		mic.segmenter.pushRtp(old, mic.now, AUDIO_LEVEL_EXTENSION_ID);
-		mic.quiet(800);
+		mic.quiet(900);
 		assert.ok(Math.abs(msOf(mic.phrases[0]) - 1200) <= 40);
 	});
 
 	it('starts at the next pause when it opens in the middle of a sentence', () => {
 		const cut = new Microphone();
 		cut.segmenter.awaitPause(cut.now);
-		cut.sound(1200).quiet(700).sound(1000).quiet(800);
+		cut.sound(1200).quiet(700).sound(1000).quiet(900);
 		assert.equal(cut.phrases.length, 1);
 		// 1 s of voice and its edges: nothing of the sentence under way
 		assert.ok(msOf(cut.phrases[0]) <= 1540, `${msOf(cut.phrases[0])} ms`);
@@ -171,14 +214,14 @@ describe('cutting speech into phrases', () => {
 		// somebody who stays silent, then speaks, loses nothing
 		const muted = new Microphone();
 		muted.segmenter.awaitPause(muted.now);
-		muted.nothing(3000).sound(1000).quiet(800);
+		muted.nothing(3000).sound(1000).quiet(900);
 		assert.equal(muted.phrases.length, 1);
 		assert.ok(msOf(muted.phrases[0]) >= 1000);
 
 		// somebody who never breathes is read all the same
 		const breathless = new Microphone();
 		breathless.segmenter.awaitPause(breathless.now);
-		breathless.sound(9000).quiet(800);
+		breathless.sound(9000).quiet(900);
 		assert.equal(breathless.phrases.length, 1);
 		assert.ok(msOf(breathless.phrases[0]) >= 3800);
 	});

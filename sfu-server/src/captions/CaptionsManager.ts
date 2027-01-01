@@ -155,6 +155,8 @@ interface Voice {
 	pending: number;
 	draftAtMs: number;
 	drafting: boolean;
+	/** What was heard at the beginning of a silence, in case nothing more is said. */
+	ahead: { phrase: Phrase; text: Promise<string> } | null;
 	/** Changes when the person withdraws: what was under way is dropped. */
 	epoch: number;
 	rtpFailed: boolean;
@@ -499,6 +501,7 @@ export class CaptionsManager {
 			spokenBy: 'woman',
 			segmenter: new SpeechSegmenter({
 				onStart: () => this.showSpeaking(room, voice),
+				onBreath: (phrase) => this.listenAhead(voice, phrase),
 				onPhrase: (phrase) => this.enqueue(room, voice, phrase),
 			}),
 			tap: null,
@@ -507,6 +510,7 @@ export class CaptionsManager {
 			pending: 0,
 			draftAtMs: 0,
 			drafting: false,
+			ahead: null,
 			epoch: 0,
 			rtpFailed: false,
 		};
@@ -611,6 +615,7 @@ export class CaptionsManager {
 			this.sendTo(room, voice, () => true, '', true, null);
 		}
 		voice.epoch++;
+		voice.ahead = null;
 		voice.segmenter.discard();
 		const tap = voice.tap;
 		voice.tap = null;
@@ -639,11 +644,26 @@ export class CaptionsManager {
 
 	// ---- phrases ---------------------------------------------------------------
 
+	/**
+	 * The phrase may be over: it is recognised during the silence that will tell,
+	 * which then costs the readers nothing. Like a draft, it never waits and never
+	 * makes a finished phrase wait. If the person goes on, nobody asks for it.
+	 */
+	private listenAhead(voice: Voice, phrase: Phrase): void {
+		const engines = this.engines;
+		if (!engines || voice.pending > 0 || !this.stt.free) return;
+		const text = this.stt.run(() => engines.transcribe(phrase.audio));
+		text.catch(() => undefined); // told by caption(), if the phrase was over
+		voice.ahead = { phrase, text };
+	}
+
 	private enqueue(room: Room, voice: Voice, phrase: Phrase): void {
 		const epoch = voice.epoch;
+		const ahead = voice.ahead?.phrase === phrase ? voice.ahead.text : null;
+		voice.ahead = null;
 		voice.pending++;
 		voice.chain = voice.chain
-			.then(() => this.caption(room, voice, phrase, epoch))
+			.then(() => this.caption(room, voice, phrase, epoch, ahead))
 			.catch((error) => log.warn('caption failed: %s', (error as Error).name))
 			.finally(() => {
 				voice.pending--;
@@ -655,6 +675,7 @@ export class CaptionsManager {
 		voice: Voice,
 		phrase: Phrase,
 		epoch: number,
+		ahead: Promise<string> | null,
 	): Promise<void> {
 		const engines = this.engines;
 		if (!engines) return;
@@ -663,9 +684,10 @@ export class CaptionsManager {
 
 		let text = '';
 		try {
-			text = await this.stt.run(async () =>
-				stillWanted() && !stale() ? engines.transcribe(phrase.audio) : '',
-			);
+			text = await (ahead ??
+				this.stt.run(async () =>
+					stillWanted() && !stale() ? engines.transcribe(phrase.audio) : '',
+				));
 			if (text) this.succeeded(room, 'stt');
 		} catch (error) {
 			this.failed(room, 'stt', error as Error);

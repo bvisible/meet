@@ -105,7 +105,7 @@ class Call {
 		assert.ok(consumer, `microphone ${index} is not listened to`);
 		this.sound(index, 240, 100);
 		this.sound(index, ms, 25);
-		this.sound(index, 700, 100);
+		this.sound(index, 900, 100);
 		await settle();
 	}
 
@@ -461,6 +461,111 @@ describe('live captions: who reads and who is read', () => {
 		await call.speak(0);
 		assert.deepEqual(call.screen('cleo'), ['Bonjour à tous']);
 		assert.deepEqual(call.screen('ben'), []);
+		call.manager.shutdown();
+	});
+});
+
+describe('live captions: what is heard at the beginning of a silence', () => {
+	async function anaSpeaksToBen(): Promise<Call> {
+		const call = new Call();
+		call.media.addProducer('ana');
+		call.read('ben', 'de');
+		call.voice('ana', true);
+		await settle();
+		call.sound(0, 240, 100);
+		call.sound(0, 1000, 25);
+		call.sound(0, 400, 100);
+		await settle();
+		return call;
+	}
+
+	it('is ready when the silence has lasted long enough, and is heard once', async () => {
+		const call = await anaSpeaksToBen();
+		assert.equal(call.engines.heard, 1);
+		assert.deepEqual(call.screen('ben'), [], 'ana may go on');
+		assert.equal(call.underWay('ben', 'ana'), '...');
+		call.sound(0, 500, 100);
+		await settle();
+		assert.equal(call.engines.heard, 1);
+		assert.deepEqual(call.screen('ben'), ['[de] Bonjour à tous']);
+		call.manager.shutdown();
+	});
+
+	it('is thrown away when the person goes on: the whole phrase is heard', async () => {
+		const call = await anaSpeaksToBen();
+		call.engines.say = 'Bonjour à tous ceux qui nous rejoignent';
+		call.sound(0, 1000, 25);
+		call.sound(0, 900, 100);
+		await settle();
+		assert.equal(call.engines.heard, 2);
+		assert.deepEqual(call.screen('ben'), [
+			'[de] Bonjour à tous ceux qui nous rejoignent',
+		]);
+		call.manager.shutdown();
+	});
+
+	it('is shown to nobody when the yes is taken back meanwhile', async () => {
+		const call = await anaSpeaksToBen();
+		call.voice('ana', false);
+		await settle();
+		assert.deepEqual(call.screen('ben'), []);
+		assert.equal(call.engines.translations.length, 0);
+		call.manager.shutdown();
+	});
+
+	it('is not taken for the whole phrase when nobody could hear the rest ahead', async () => {
+		const call = new Call();
+		for (const who of ['p1', 'p2', 'p3']) call.media.addProducer(who);
+		call.read('ben', 'original');
+		for (const who of ['p1', 'p2', 'p3']) call.voice(who, true);
+		await settle();
+		for (const index of [0, 1, 2]) call.sound(index, 240, 100);
+		for (const index of [0, 1, 2]) call.sound(index, 1000, 25);
+		call.engines.say = 'Le rendez-vous';
+		call.sound(2, 400, 100);
+		await settle();
+		assert.equal(call.engines.heard, 1);
+
+		call.engines.say = 'Le rendez-vous est annulé';
+		let release: () => void = () => undefined;
+		call.engines.hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		call.sound(0, 20, 100); // p1 and p2 had finished: they take both places
+		call.sound(1, 20, 100);
+		await settle();
+		assert.equal(call.engines.heard, 3);
+		call.sound(2, 1000, 25); // p3 goes on
+		call.sound(2, 900, 100);
+		release();
+		await settle();
+		assert.equal(call.engines.heard, 4);
+		assert.equal(call.screen('ben').length, 3);
+		assert.ok(!call.screen('ben').includes('Le rendez-vous'));
+		call.manager.shutdown();
+	});
+
+	it('never takes the place of a finished phrase', async () => {
+		const call = new Call();
+		for (const who of ['p1', 'p2', 'p3']) call.media.addProducer(who);
+		call.read('ben', 'original');
+		for (const who of ['p1', 'p2', 'p3']) call.voice(who, true);
+		await settle();
+		let release: () => void = () => undefined;
+		call.engines.hold = new Promise((resolve) => {
+			release = resolve;
+		});
+		await call.speak(0);
+		await call.speak(1);
+		call.sound(2, 1000, 25);
+		call.sound(2, 400, 100); // p3 breathes while both places are taken
+		release();
+		await settle();
+		assert.equal(call.engines.heard, 2, 'p3 may go on');
+		call.sound(2, 500, 100);
+		await settle();
+		assert.equal(call.engines.heard, 3);
+		assert.equal(call.screen('ben').length, 3);
 		call.manager.shutdown();
 	});
 });
