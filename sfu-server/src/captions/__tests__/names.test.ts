@@ -11,6 +11,7 @@ describe('the first names of the people present', () => {
 		{ name: 'Stefan Brunner', reads: 'de' },
 		{ name: 'Karin Hofer', reads: 'de' },
 		{ name: 'Katrin Baumann', reads: 'de' },
+		{ name: 'Anja Weber', reads: 'de' },
 		{ name: 'Giulia Conti', reads: 'it' },
 		{ name: 'Luca Ferrari', reads: 'it' },
 		{ name: 'Céline F.', reads: 'fr' },
@@ -24,6 +25,7 @@ describe('the first names of the people present', () => {
 			['Bonjour Stéphane, ça va ?', 'Bonjour Stefan, ça va ?'],
 			['Et toi, Karine ?', 'Et toi, Karin ?'],
 			['Catherine, tu as reçu ?', 'Katrin, tu as reçu ?'],
+			['Enja, il nous faut des cartons.', 'Anja, il nous faut des cartons.'],
 			['Je laisse la parole à Julia.', 'Je laisse la parole à Giulia.'],
 			['Lucas Ferrari s’en occupe.', 'Luca Ferrari s’en occupe.'],
 		]) {
@@ -53,6 +55,9 @@ describe('the first names of the people present', () => {
 			right('Lukas kommt am Montag.', 'de'),
 			'Lukas kommt am Montag.',
 		);
+		// « en » is « an » before a consonant only: Lena is not Lana
+		const lana = [{ name: 'Lana', reads: 'de' }] as const;
+		assert.equal(namesAsWritten('Merci Lena.', lana, 'fr'), 'Merci Lena.');
 		// two people present sound alike: nobody can tell
 		const two = ['Mark', 'Marck'].map((name) => ({ name, reads: null }));
 		assert.equal(namesAsWritten('Merci Marc.', two, 'fr'), 'Merci Marc.');

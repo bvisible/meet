@@ -21,6 +21,8 @@ hears that text, said by one of two voices.
   the recogniser hears « Stéphane » for Stefan. Only when it sounds exactly the same.
 * **The translator gets one phrase at a time.** Told the two before, it put 12
   phrases right out of 232 and spoilt 3, one of them in the wrong language.
+  Given two to five with the instruction of the phone interpreter, it is out of the
+  reader's language 8 times out of 360 when somebody speaks another one than they read.
 * **One voice at a time in somebody's ear**: in each language a phrase waits for
   the end of the one being heard. The text never waits, and a voice that does not
   answer leaves the captions as they are (`speech: silent`).

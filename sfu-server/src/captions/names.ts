@@ -12,9 +12,10 @@ export interface Present {
 const plain = (name: string) =>
 	name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-/** How French writes a foreign name, back to its sound: « Karine », « Catherine », « Stéphane », « Lucas », « Jérémie ». */
+/** How French writes a foreign name, back to its sound: « Karine », « Catherine », « Stéphane », « Lucas », « Jérémie », « Enja ». */
 const notFrench = (name: string) =>
 	name
+		.replace(/en(?=[^aeiouyn])/g, 'an')
 		.replace(/(?<!n)ne$/, 'n')
 		.replace(/(?<=[^aeiouy])e(?=r[aeiouy])/, '')
 		.replace(/ie$/, 'i')
