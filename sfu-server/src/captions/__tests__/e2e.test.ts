@@ -22,6 +22,7 @@ import {
 	rtpPacket,
 	toneFrequency,
 } from '../../seance/__tests__/helpers';
+import { put } from './translation';
 import { voiceAt } from './voice';
 
 const TENANT = 'captions.example';
@@ -102,14 +103,12 @@ async function startEngines(): Promise<string> {
 				answer = { text: pitch < 600 ? 'la voix de Ana' : 'la voix de Ben' };
 			} else {
 				const { messages } = JSON.parse(body.toString('utf8'));
-				const language = /captions of a meeting in (\w+)/.exec(
-					messages[0].content,
-				)?.[1];
+				const german = messages[0].content.includes('a meeting in German');
 				answer = {
 					choices: [
 						{
 							message: {
-								content: `${language} words: ${messages.at(-1).content}`,
+								content: put(german ? 'de' : 'en', messages.at(-1).content),
 							},
 						},
 					],
@@ -365,15 +364,15 @@ describe('live captions, end to end', {
 
 		assert.deepEqual(
 			cleo.finals.map((s) => [s.participantName, s.text]),
-			[['Ana Rossi', 'German words: la voix de Ana']],
+			[['Ana Rossi', put('de', 'la voix de Ana')]],
 		);
 		assert.deepEqual(
 			ben.finals.map((s) => s.text),
-			['English words: la voix de Ana'],
+			[put('en', 'la voix de Ana')],
 		);
 		assert.deepEqual(ana.finals, [], 'Ana did not ask to read');
 		assert.deepEqual(askedVoice, [
-			{ text: 'German words: la voix de Ana', voice: 'man', language: 'de' },
+			{ text: put('de', 'la voix de Ana'), voice: 'man', language: 'de' },
 		]);
 		assert.deepEqual(
 			cleo.speech.map((s) => [s.participantId, [...s.audio], s.last]),

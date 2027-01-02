@@ -118,6 +118,29 @@ describe('the calls to the engines', () => {
 		assert.equal(messages.length, 8);
 	});
 
+	it('names both languages when the phrase came back untranslated', async () => {
+		seen = [];
+		answer = {
+			status: 200,
+			body: { choices: [{ message: { content: 'Je voudrais retirer.' } }] },
+		};
+		assert.equal(
+			await client().translate('Vorrei prelevare.', 'fr', undefined, 'it'),
+			'Je voudrais retirer.',
+		);
+		const { messages } = JSON.parse(seen[0].body.toString('utf8'));
+		// not « repeat it unchanged » any more: that is what it did
+		assert.match(
+			messages[0].content,
+			/It was said in Italian: write it in French/,
+		);
+		assert.ok(!messages[0].content.includes('unchanged'));
+		assert.deepEqual(messages.at(-1), {
+			role: 'user',
+			content: 'Italian: Vorrei prelevare.\nFrench:',
+		});
+	});
+
 	it('gives a phrase once when the model says it twice', async () => {
 		const once = 'La mando lunedì, pagabile entro 30 giorni.';
 		for (const content of [

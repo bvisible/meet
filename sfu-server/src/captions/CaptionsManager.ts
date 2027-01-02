@@ -26,7 +26,7 @@ import { loggers } from '../utils/logger';
 import type { CaptionEngines, CaptionLanguage, Exchange } from './boxClient';
 import { Lane } from './lane';
 import { namesAsWritten } from './names';
-import { SPEECH_RATE, type SpokenBy, sameWords } from './speech';
+import { SPEECH_RATE, type SpokenBy, sameWords, wordsOf } from './speech';
 import { PAUSE_MS, type Phrase, SpeechSegmenter } from './speechSegmenter';
 
 const log = loggers.captions;
@@ -728,13 +728,24 @@ export class CaptionsManager {
 			[...languages].map(async (language) => {
 				const reads = (reader: Reader) =>
 					!own(reader) && reader.language === language;
-				let translated = '';
-				try {
-					translated = await this.llm.run(async () =>
+				const translate = (to: CaptionLanguage, spoken?: CaptionLanguage) =>
+					this.llm.run(async () =>
 						stillWanted() && !stale()
-							? engines.translate(text, language, firstHalf?.get(language))
+							? engines.translate(
+									text,
+									to,
+									spoken ? undefined : firstHalf?.get(to),
+									spoken,
+								)
 							: '',
 					);
+				let translated = '';
+				try {
+					translated = await translate(language);
+					if (translated && sameWords(text, translated))
+						translated =
+							(await this.askedAgain(room, voice, text, language, translate)) ||
+							translated;
 					if (translated) this.succeeded(room, 'llm');
 					else if (stillWanted()) room.dropped++;
 				} catch (error) {
@@ -753,6 +764,31 @@ export class CaptionsManager {
 				if (foreign) this.speak(room, voice, language, translated, phrase);
 			}),
 		);
+	}
+
+	/**
+	 * The phrase came back in the words it was said in. Either the person spoke the
+	 * language of the reader, or the model gave it back untranslated (9 phrases out
+	 * of 1229, Italian to French and German to Italian). It is not both French and
+	 * Italian: when it also comes back unchanged from the language this person reads,
+	 * that is the one they spoke, and the model is asked again, told so. A word or
+	 * two (« Okay, ciao ») may well be the same in both.
+	 */
+	private async askedAgain(
+		room: Room,
+		voice: Voice,
+		text: string,
+		language: CaptionLanguage,
+		translate: (
+			to: CaptionLanguage,
+			spoken?: CaptionLanguage,
+		) => Promise<string>,
+	): Promise<string> {
+		const reads = this.languageOf(room, voice.participantId);
+		if (!reads || reads === language || wordsOf(text).size < 3) return '';
+		const there = await translate(reads);
+		if (!there || !sameWords(text, there)) return '';
+		return translate(language, reads);
 	}
 
 	/** The language this person reads, when they read a translation. */

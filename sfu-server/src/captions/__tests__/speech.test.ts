@@ -14,6 +14,7 @@ import type { CaptionEngines, CaptionLanguage } from '../boxClient';
 import { type CaptionsContext, CaptionsManager } from '../CaptionsManager';
 import { loadCaptionsConfig } from '../config';
 import { type SpokenBy, sameWords, sayAloud } from '../speech';
+import { put } from './translation';
 import { voiceAt } from './voice';
 
 const settle = async () => {
@@ -40,7 +41,7 @@ class Engines implements CaptionEngines {
 		return this.words;
 	}
 	async translate(text: string, language: CaptionLanguage): Promise<string> {
-		return language === 'fr' ? `${text}.` : `[${language}] ${text} übersetzt`;
+		return language === 'fr' ? `${text}.` : put(language, text);
 	}
 	async *speak(
 		text: string,
@@ -360,6 +361,37 @@ describe('the words of a phrase and of its translation', () => {
 		assert.ok(sameWords('Ça fait 120 francs', 'ça fait 120 francs.'));
 		assert.ok(!sameWords('Bonjour à tous', 'Guten Tag zusammen'));
 		assert.ok(!sameWords('Das macht 120 Franken', 'Ça fait 120 francs'));
+	});
+
+	it('knows it when a few words came back reworded', () => {
+		for (const [said, written] of [
+			[
+				'Eh sì, buongiorno. Quanto posso ritirare? Grazie.',
+				'Buongiorno. Quanto posso ritirare? Grazie.',
+			],
+			[
+				'Hallo, ich möchte am Geldausgabeautomaten Geld abheben.',
+				'Hallo, ich möchte am Geldautomaten Geld abheben.',
+			],
+			[
+				"Mon paiement par carte a été rejeté, qu'est-ce que je peux faire ?",
+				'Mon paiement par carte a été refusé, que puis-je faire ?',
+			],
+		])
+			assert.ok(sameWords(said, written), said);
+	});
+
+	it('takes names and numbers for no proof of a language', () => {
+		for (const [said, translated] of [
+			['Je laisse la parole à Giulia.', 'La parola a Giulia.'],
+			[
+				"Luca Ferrari s'occupe du dossier.",
+				'Luca Ferrari si occupa del dossier.',
+			],
+			['Marc, 4 francs 50.', 'Marc, 4 Franken 50.'],
+			['12, 14 ou 16 palettes ?', '12, 14 oder 16 Paletten?'],
+		])
+			assert.ok(!sameWords(said, translated), said);
 	});
 });
 

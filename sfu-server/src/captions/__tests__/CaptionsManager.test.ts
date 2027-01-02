@@ -16,6 +16,7 @@ import {
 	type CaptionsView,
 	type ReadingLanguage,
 } from '../CaptionsManager';
+import { put } from './translation';
 
 interface Sent {
 	to: string;
@@ -33,6 +34,14 @@ class FakeEngines implements CaptionEngines {
 	llmDown = false;
 	/** Said in the reader's own language already: it comes back as it is. */
 	repeats = false;
+	/** The languages the phrase comes back from as it was said. */
+	givesBack: CaptionLanguage[] = [];
+	/** Told the language it was said in, the model translates it. */
+	heeds = true;
+	/** What each question said of the language the phrase was spoken in. */
+	told: Array<CaptionLanguage | null> = [];
+	/** The model fails on the question that comes after this many. */
+	downAfter = -1;
 	hold: Promise<void> | null = null;
 	atOnce = 0;
 	mostAtOnce = 0;
@@ -53,12 +62,17 @@ class FakeEngines implements CaptionEngines {
 		text: string,
 		language: CaptionLanguage,
 		before?: Exchange,
+		spoken?: CaptionLanguage,
 	): Promise<string> {
 		this.translations.push([text, language]);
 		this.shown.push(before ?? null);
-		if (this.llmDown) throw new Error('translation: 502');
+		this.told.push(spoken ?? null);
+		if (this.llmDown || this.downAfter === this.translations.length - 1)
+			throw new Error('translation: 502');
 		if (this.repeats) return text;
-		return `[${language}] ${text}`;
+		if (this.givesBack.includes(language) && !(spoken && this.heeds))
+			return text;
+		return put(language, text);
 	}
 }
 
@@ -183,8 +197,8 @@ describe('live captions: who reads and who is read', () => {
 		await settle();
 		await call.speak(0);
 
-		assert.deepEqual(call.screen('ben'), ['[de] Bonjour à tous']);
-		assert.deepEqual(call.screen('cleo'), ['[it] Bonjour à tous']);
+		assert.deepEqual(call.screen('ben'), [put('de', 'Bonjour à tous')]);
+		assert.deepEqual(call.screen('cleo'), [put('it', 'Bonjour à tous')]);
 		assert.deepEqual(call.screen('dan'), ['Bonjour à tous']);
 		assert.deepEqual(call.screen('ana'), [], 'ana did not ask for captions');
 		call.manager.shutdown();
@@ -198,7 +212,7 @@ describe('live captions: who reads and who is read', () => {
 		await settle();
 		await call.speak(0);
 		assert.equal(call.engines.translations.length, 1);
-		assert.deepEqual(call.screen('r4'), ['[de] Bonjour à tous']);
+		assert.deepEqual(call.screen('r4'), [put('de', 'Bonjour à tous')]);
 		call.manager.shutdown();
 	});
 
@@ -216,7 +230,7 @@ describe('live captions: who reads and who is read', () => {
 		await settle();
 		call.engines.say = 'Bonjour Stéphane';
 		await call.speak(0);
-		assert.deepEqual(call.screen('ben'), ['[de] Bonjour Stefan']);
+		assert.deepEqual(call.screen('ben'), [put('de', 'Bonjour Stefan')]);
 		assert.deepEqual(call.screen('dan'), ['Bonjour Stefan']);
 		call.manager.shutdown();
 	});
@@ -339,7 +353,7 @@ describe('live captions: who reads and who is read', () => {
 		await settle();
 		assert.equal(call.engines.heard, 0);
 		await call.speak(0);
-		assert.deepEqual(call.screen('ben'), ['[de] Bonjour à tous']);
+		assert.deepEqual(call.screen('ben'), [put('de', 'Bonjour à tous')]);
 		call.manager.shutdown();
 	});
 
@@ -379,7 +393,7 @@ describe('live captions: who reads and who is read', () => {
 		call.read('ben', 'en');
 		await settle();
 		await call.speak(1);
-		assert.deepEqual(call.screen('ben'), ['[en] Bonjour à tous']);
+		assert.deepEqual(call.screen('ben'), [put('en', 'Bonjour à tous')]);
 		call.manager.shutdown();
 	});
 
@@ -497,7 +511,7 @@ describe('live captions: what is heard at the beginning of a silence', () => {
 		call.sound(0, 500, 100);
 		await settle();
 		assert.equal(call.engines.heard, 1);
-		assert.deepEqual(call.screen('ben'), ['[de] Bonjour à tous']);
+		assert.deepEqual(call.screen('ben'), [put('de', 'Bonjour à tous')]);
 		call.manager.shutdown();
 	});
 
@@ -509,7 +523,7 @@ describe('live captions: what is heard at the beginning of a silence', () => {
 		await settle();
 		assert.equal(call.engines.heard, 2);
 		assert.deepEqual(call.screen('ben'), [
-			'[de] Bonjour à tous ceux qui nous rejoignent',
+			put('de', 'Bonjour à tous ceux qui nous rejoignent'),
 		]);
 		call.manager.shutdown();
 	});
@@ -581,7 +595,6 @@ describe('live captions: what is heard at the beginning of a silence', () => {
 });
 
 describe('live captions: a sentence cut in two because it is long', () => {
-	// three words: with more, the fake translation would pass for the same words
 	const FIRST = 'Un SMS arrive.';
 	const SECOND = 'Avec un code, je crois.';
 
@@ -618,10 +631,13 @@ describe('live captions: a sentence cut in two because it is long', () => {
 			[SECOND, 'it'],
 		]);
 		assert.deepEqual(call.engines.shown.slice(2), [
-			[FIRST, `[de] ${FIRST}`],
-			[FIRST, `[it] ${FIRST}`],
+			[FIRST, put('de', FIRST)],
+			[FIRST, put('it', FIRST)],
 		]);
-		assert.deepEqual(call.screen('r-de'), [`[de] ${FIRST}`, `[de] ${SECOND}`]);
+		assert.deepEqual(call.screen('r-de'), [
+			put('de', FIRST),
+			put('de', SECOND),
+		]);
 		call.manager.shutdown();
 	});
 
@@ -635,8 +651,8 @@ describe('live captions: a sentence cut in two because it is long', () => {
 		await secondHalf(call);
 		assert.deepEqual(call.engines.shown, [
 			null,
-			[FIRST, `[de] ${FIRST}`],
-			['La suite.', '[de] La suite.'],
+			[FIRST, put('de', FIRST)],
+			['La suite.', put('de', 'La suite.')],
 		]);
 		call.manager.shutdown();
 	});
@@ -696,6 +712,80 @@ describe('live captions: a sentence cut in two because it is long', () => {
 	});
 });
 
+describe('live captions: a phrase the model gave back untranslated', () => {
+	const SAID = 'Vorrei sapere quanto posso ritirare con questa carta.';
+
+	/** Ana reads `ana`, Ben reads `ben`; the phrase comes back as it was said from `givesBack`. */
+	async function said(
+		ana: ReadingLanguage | null,
+		ben: CaptionLanguage,
+		givesBack: CaptionLanguage[],
+		prepare: (engines: FakeEngines) => void = () => undefined,
+	): Promise<Call> {
+		const call = new Call();
+		call.media.addProducer('ana');
+		if (ana) call.read('ana', ana);
+		call.read('ben', ben);
+		call.voice('ana', true);
+		await settle();
+		call.engines.say = SAID;
+		call.engines.givesBack = givesBack;
+		prepare(call.engines);
+		await call.speak(0);
+		call.manager.shutdown();
+		return call;
+	}
+
+	it('is asked again, with the language it was said in', async () => {
+		const call = await said('it', 'fr', ['it', 'fr']);
+		assert.deepEqual(call.engines.translations, [
+			[SAID, 'fr'],
+			[SAID, 'it'], // unchanged there as well: it is Italian
+			[SAID, 'fr'],
+		]);
+		assert.deepEqual(call.engines.told, [null, null, 'it']);
+		assert.deepEqual(call.screen('ben'), [put('fr', SAID)]);
+	});
+
+	it('stays as it is when the person did speak the language of the reader', async () => {
+		const call = await said('de', 'it', ['it']);
+		assert.deepEqual(call.engines.translations, [
+			[SAID, 'it'],
+			[SAID, 'de'],
+		]);
+		assert.deepEqual(call.screen('ben'), [SAID]);
+	});
+
+	it('costs nothing when nobody can tell the language of the person', async () => {
+		for (const ana of ['original', null, 'it'] as const) {
+			const call = await said(ana, 'it', ['it']);
+			assert.equal(call.engines.translations.length, 1, String(ana));
+			assert.deepEqual(call.screen('ben'), [SAID]);
+		}
+	});
+
+	it('asks nothing about a word or two, the same in many languages', async () => {
+		const call = await said('it', 'fr', ['it', 'fr'], (engines) => {
+			engines.say = 'Okay, ciao.';
+		});
+		assert.equal(call.engines.translations.length, 1);
+		assert.deepEqual(call.screen('ben'), ['Okay, ciao.']);
+	});
+
+	it('is shown as it was said when asking again does not help', async () => {
+		const deaf = await said('it', 'fr', ['it', 'fr'], (engines) => {
+			engines.heeds = false;
+		});
+		assert.deepEqual(deaf.screen('ben'), [SAID]);
+		for (const downAfter of [1, 2]) {
+			const down = await said('it', 'fr', ['it', 'fr'], (engines) => {
+				engines.downAfter = downAfter;
+			});
+			assert.deepEqual(down.screen('ben'), [SAID]);
+		}
+	});
+});
+
 describe('live captions: what is refused', () => {
 	it('says it is unavailable without the engines', () => {
 		const call = new Call(null);
@@ -739,7 +829,7 @@ describe('live captions: when the engines are slow or gone', () => {
 		call.engines.sttDown = false;
 		await call.speak(0);
 		assert.equal(call.states().at(-1)?.working, true);
-		assert.deepEqual(call.screen('ben').at(-1), '[de] Bonjour à tous');
+		assert.deepEqual(call.screen('ben').at(-1), put('de', 'Bonjour à tous'));
 		call.manager.shutdown();
 	});
 

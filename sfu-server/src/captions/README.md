@@ -42,7 +42,17 @@ hears that text, said by one of two voices.
 * **One voice at a time in somebody's ear**: in each language a phrase waits for
   the end of the one being heard. The text never waits, and a voice that does not
   answer leaves the captions as they are (`speech: silent`).
-* **What was said in the listener's own language is not said again**: they heard it.
+* **What was said in the listener's own language is not said again**: they heard it. The
+  translator rewords some of it: more than half of the words in common, numbers apart, is
+  the same language (403 phrases out of 405 on real French, German and Italian voices; no
+  real translation in 2,315).
+* **A phrase the translator gave back untranslated is asked again.** It did so for
+  9 phrases out of 1,229 (Italian to French, German to Italian). A phrase cannot be both
+  French and Italian: when it also comes back unchanged from the language the person
+  reads, that is the one they spoke, and the second question says so. The 9 were then
+  translated, 0.4 s later (0.7 s at 90 %). Somebody who does speak the listener's language
+  while reading another costs one more question, 0.2 s. Nothing can be told of a person who
+  reads no translation: their phrase stays as it came back.
 
 Without `CAPTIONS_STT_URL` and `CAPTIONS_LLM_URL` every event answers
 `captions_unavailable` and `/health` says `features.captions: false`. Point them

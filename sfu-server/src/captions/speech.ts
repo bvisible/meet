@@ -82,22 +82,28 @@ export async function* sayAloud(
 
 /**
  * Was this said in the reader's own language already? The translator then repeats
- * it, sometimes with another comma: they heard the person, a voice on top would
- * say it twice.
+ * it, give or take a few words: they heard the person, a voice on top would say it
+ * twice. On real voices (French, German, Italian), what it gives back in the same
+ * language keeps more than half of the words 403 times out of 405, a translation
+ * never does in 2315 (at most 43 %). Numbers are the same in every language: they
+ * tell nothing.
  */
 export function sameWords(said: string, translated: string): boolean {
-	const words = (text: string) =>
-		new Set(
-			text
-				.normalize('NFD')
-				.replace(/\p{M}/gu, '')
-				.toLowerCase()
-				.split(/[^\p{L}\p{N}]+/u)
-				.filter(Boolean),
-		);
-	const one = words(said);
-	const other = words(translated);
+	const one = wordsOf(said);
+	const other = wordsOf(translated);
 	const all = new Set([...one, ...other]);
 	const shared = [...one].filter((word) => other.has(word)).length;
-	return all.size === 0 || shared / all.size >= 0.8;
+	return all.size === 0 || shared / all.size > 0.5;
+}
+
+/** The different words of a text, without accents nor capitals, numbers apart. */
+export function wordsOf(text: string): Set<string> {
+	return new Set(
+		text
+			.normalize('NFD')
+			.replace(/\p{M}/gu, '')
+			.toLowerCase()
+			.split(/[^\p{L}\p{N}]+/u)
+			.filter((word) => word && !/\p{N}/u.test(word)),
+	);
 }
