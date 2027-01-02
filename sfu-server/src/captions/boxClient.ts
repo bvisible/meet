@@ -63,7 +63,7 @@ export interface CaptionEngines {
 	): AsyncIterable<Buffer>;
 }
 
-/** `spoken`: told only when the phrase came back untranslated (see `askedAgain`). */
+/** `spoken`: told only when the phrase came back untranslated (see `asked`). */
 export function translationPrompt(
 	language: CaptionLanguage,
 	spoken?: CaptionLanguage,
@@ -115,6 +115,33 @@ const EXAMPLES: Record<CaptionLanguage, Exchange[]> = {
 		['Das macht 120 Franken bis', 'São 120 francos até'],
 	],
 };
+
+/** The same two phrases, said in `spoken`: the captions above are their translations. */
+function examplesFrom(
+	spoken: CaptionLanguage,
+	language: CaptionLanguage,
+): Exchange[] {
+	return EXAMPLES[spoken].map(([, said], i) => [
+		said,
+		EXAMPLES[language][i][1],
+	]);
+}
+
+/**
+ * A phrase that came back untranslated is asked with both languages named beside
+ * it, in the examples too, and those are said in its own language. The model does
+ * not answer the same each time: with the names alone it gave the phrase back again
+ * 8 times out of 226 (once in the first real meeting), with these never in 627.
+ */
+function asked(
+	said: string,
+	language: CaptionLanguage,
+	spoken?: CaptionLanguage,
+): string {
+	return spoken
+		? `${CAPTION_LANGUAGES[spoken]}: ${said}\n${CAPTION_LANGUAGES[language]}:`
+		: said;
+}
 
 /**
  * Told not to think, the model sometimes closes a thought all the same, and says
@@ -193,20 +220,13 @@ export class BoxClient implements CaptionEngines {
 				messages: [
 					{ role: 'system', content: translationPrompt(language, spoken) },
 					...[
-						...EXAMPLES[language],
+						...(spoken ? examplesFrom(spoken, language) : EXAMPLES[language]),
 						...(before ? [before.map(leftOpen)] : []),
 					].flatMap(([said, caption]) => [
-						{ role: 'user', content: said },
+						{ role: 'user', content: asked(said, language, spoken) },
 						{ role: 'assistant', content: caption },
 					]),
-					{
-						role: 'user',
-						// both names beside the phrase: with the instruction alone, 2 of the
-						// 7 phrases it had given back came back once more; with these, none
-						content: spoken
-							? `${CAPTION_LANGUAGES[spoken]}: ${text}\n${CAPTION_LANGUAGES[language]}:`
-							: text,
-					},
+					{ role: 'user', content: asked(text, language, spoken) },
 				],
 			}),
 			signal: AbortSignal.timeout(LLM_TIMEOUT_MS),

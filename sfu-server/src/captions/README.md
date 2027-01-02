@@ -49,8 +49,10 @@ hears that text, said by one of two voices.
 * **A phrase the translator gave back untranslated is asked again.** It did so for
   9 phrases out of 1,229 (Italian to French, German to Italian). A phrase cannot be both
   French and Italian: when it also comes back unchanged from the language the person
-  reads, that is the one they spoke, and the second question says so. The 9 were then
-  translated, 0.4 s later (0.7 s at 90 %). Somebody who does speak the listener's language
+  reads, that is the one they spoke, and the second question says so, with examples said in
+  that language. It is a model: the same question does not always get the same answer.
+  Without those examples 8 out of 226 came back once more, with them none in 627. It comes
+  0.4 s later (0.7 s at 90 %). Somebody who does speak the listener's language
   while reading another costs one more question, 0.2 s. Nothing can be told of a person who
   reads no translation: their phrase stays as it came back.
 

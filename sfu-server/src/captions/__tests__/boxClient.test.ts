@@ -139,6 +139,19 @@ describe('the calls to the engines', () => {
 			role: 'user',
 			content: 'Italian: Vorrei prelevare.\nFrench:',
 		});
+		// and both examples are said in Italian: with a German one, it came back
+		// once more now and then
+		assert.deepEqual(
+			messages
+				.slice(1, 3)
+				.map((message: { content: string }) => message.content),
+			[
+				'Italian: Buongiorno a tutti, cominciamo?\nFrench:',
+				'Bonjour à tous, on commence ?',
+			],
+		);
+		assert.equal(messages.length, 6);
+		assert.ok(!JSON.stringify(messages).includes('Guten Tag'));
 	});
 
 	it('gives a phrase once when the model says it twice', async () => {
