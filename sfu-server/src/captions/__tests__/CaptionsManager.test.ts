@@ -9,7 +9,7 @@ import {
 	AUDIO_LEVEL_EXTENSION_ID,
 	rtpPacket,
 } from '../../seance/__tests__/helpers';
-import type { CaptionEngines, CaptionLanguage } from '../boxClient';
+import type { CaptionEngines, CaptionLanguage, Exchange } from '../boxClient';
 import {
 	type CaptionsContext,
 	CaptionsManager,
@@ -26,9 +26,13 @@ interface Sent {
 class FakeEngines implements CaptionEngines {
 	heard = 0;
 	translations: Array<[string, CaptionLanguage]> = [];
+	/** What each of them was shown of the half before, null when nothing. */
+	shown: Array<Exchange | null> = [];
 	say = 'Bonjour à tous';
 	sttDown = false;
 	llmDown = false;
+	/** Said in the reader's own language already: it comes back as it is. */
+	repeats = false;
 	hold: Promise<void> | null = null;
 	atOnce = 0;
 	mostAtOnce = 0;
@@ -45,9 +49,15 @@ class FakeEngines implements CaptionEngines {
 			this.atOnce--;
 		}
 	}
-	async translate(text: string, language: CaptionLanguage): Promise<string> {
+	async translate(
+		text: string,
+		language: CaptionLanguage,
+		before?: Exchange,
+	): Promise<string> {
 		this.translations.push([text, language]);
+		this.shown.push(before ?? null);
 		if (this.llmDown) throw new Error('translation: 502');
+		if (this.repeats) return text;
 		return `[${language}] ${text}`;
 	}
 }
@@ -566,6 +576,122 @@ describe('live captions: what is heard at the beginning of a silence', () => {
 		await settle();
 		assert.equal(call.engines.heard, 3);
 		assert.equal(call.screen('ben').length, 3);
+		call.manager.shutdown();
+	});
+});
+
+describe('live captions: a sentence cut in two because it is long', () => {
+	// three words: with more, the fake translation would pass for the same words
+	const FIRST = 'Un SMS arrive.';
+	const SECOND = 'Avec un code, je crois.';
+
+	/** Long enough for a breath to end the phrase; then the person is silent for `ms`. */
+	async function firstHalf(call: Call, ms: number, index = 0): Promise<void> {
+		call.engines.say = FIRST;
+		call.sound(index, 240, 100);
+		call.sound(index, 9_500, 25);
+		call.sound(index, ms, 100);
+		await settle();
+	}
+	async function secondHalf(call: Call, index = 0): Promise<void> {
+		call.engines.say = SECOND;
+		call.sound(index, 1_000, 25);
+		call.sound(index, 900, 100);
+		await settle();
+	}
+	async function anaIsReadBy(...languages: CaptionLanguage[]): Promise<Call> {
+		const call = new Call();
+		call.media.addProducer('ana');
+		for (const language of languages) call.read(`r-${language}`, language);
+		call.voice('ana', true);
+		await settle();
+		return call;
+	}
+
+	it('translates the second half with the first one before its eyes, in each language', async () => {
+		const call = await anaIsReadBy('de', 'it');
+		await firstHalf(call, 400);
+		assert.deepEqual(call.engines.shown, [null, null]);
+		await secondHalf(call);
+		assert.deepEqual(call.engines.translations.slice(2), [
+			[SECOND, 'de'],
+			[SECOND, 'it'],
+		]);
+		assert.deepEqual(call.engines.shown.slice(2), [
+			[FIRST, `[de] ${FIRST}`],
+			[FIRST, `[it] ${FIRST}`],
+		]);
+		assert.deepEqual(call.screen('r-de'), [`[de] ${FIRST}`, `[de] ${SECOND}`]);
+		call.manager.shutdown();
+	});
+
+	it('shows the piece just before, not the whole speech', async () => {
+		const call = await anaIsReadBy('de');
+		await firstHalf(call, 400);
+		call.engines.say = 'La suite.';
+		call.sound(0, 9_500, 25);
+		call.sound(0, 400, 100);
+		await settle();
+		await secondHalf(call);
+		assert.deepEqual(call.engines.shown, [
+			null,
+			[FIRST, `[de] ${FIRST}`],
+			['La suite.', '[de] La suite.'],
+		]);
+		call.manager.shutdown();
+	});
+
+	it('translates alone what follows a silence of the person', async () => {
+		const call = await anaIsReadBy('de');
+		await firstHalf(call, 800);
+		await secondHalf(call);
+		assert.deepEqual(call.engines.shown, [null, null]);
+		call.manager.shutdown();
+	});
+
+	it('never shows what somebody else said', async () => {
+		const call = await anaIsReadBy('de');
+		call.media.addProducer('dan');
+		call.voice('dan', true);
+		await settle();
+		await firstHalf(call, 400);
+		call.sound(1, 240, 100);
+		await secondHalf(call, 1);
+		assert.deepEqual(call.engines.shown, [null, null]);
+		call.manager.shutdown();
+	});
+
+	it('shows nothing when the first half was not translated', async () => {
+		const call = await anaIsReadBy('de');
+		call.engines.llmDown = true;
+		await firstHalf(call, 400);
+		call.engines.llmDown = false;
+		await secondHalf(call);
+		assert.deepEqual(call.engines.shown, [null, null]);
+		call.manager.shutdown();
+	});
+
+	it('shows nothing when the first half came back in the words it was said in', async () => {
+		const call = await anaIsReadBy('de');
+		call.engines.repeats = true;
+		await firstHalf(call, 400);
+		call.engines.repeats = false;
+		await secondHalf(call);
+		assert.deepEqual(call.engines.shown, [null, null]);
+		call.manager.shutdown();
+	});
+
+	it('forgets the first half when the yes is taken back', async () => {
+		const call = await anaIsReadBy('de');
+		await firstHalf(call, 300);
+		call.voice('ana', false);
+		call.voice('ana', true);
+		await settle();
+		// the sentence under way is let go first: 200 ms of silence end it
+		call.sound(1, 220, 100);
+		await secondHalf(call, 1);
+		assert.equal(call.screen('r-de').length, 2);
+		assert.deepEqual(call.engines.shown, [null, null]);
 		call.manager.shutdown();
 	});
 });

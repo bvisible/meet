@@ -26,7 +26,7 @@ const POST_ROLL_MS = 200;
  * A silence this long ends the phrase. Half a second cut more than one phrase in four
  * in the middle of a sentence, and half a sentence is translated wrong (README.md).
  */
-const PAUSE_MS = 750;
+export const PAUSE_MS = 750;
 /** A silence this long may be the end: the phrase is given at once, so that it is recognised meanwhile. */
 const BREATH_MS = 300;
 /** Past this length a caption must come out: a shorter and shorter silence ends it, */

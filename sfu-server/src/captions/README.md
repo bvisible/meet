@@ -25,10 +25,20 @@ hears that text, said by one of two voices.
 * **A phrase that could not be translated is shown as it was said**, never lost.
 * **The first name of somebody present is written as they write it** (`names.ts`):
   the recogniser hears « Stéphane » for Stefan. Only when it sounds exactly the same.
-* **The translator gets one phrase at a time.** Told the two before, it put 12
-  phrases right out of 232 and spoilt 3, one of them in the wrong language.
-  Given two to five with the instruction of the phone interpreter, it is out of the
-  reader's language 8 times out of 360 when somebody speaks another one than they read.
+* **The translator gets one phrase at a time**, but for the case below. Told the two
+  before each time, it put 12 phrases right out of 232 and spoilt 3, one of them in the
+  wrong language. Given two to five with the instruction of the phone interpreter, it is
+  out of the reader's language 8 times out of 360 when somebody speaks another one than
+  they read.
+* **The second half of a long sentence is translated with the first one shown.** Somebody
+  who goes on sooner than 0.75 s was cut by the rule of the long phrases, not by a silence
+  of theirs: about one phrase in seven on recorded turns. Read blind on 264 translations of
+  such halves, 31 were better and 10 worse, for 0.05 to 0.16 s more. After a silence of the
+  person it spoilt as many as it repaired: those stay alone. The last phrase of each person
+  is held in memory for that, until their next one or until they are no longer read.
+* **The instruction is left as it is.** Told that a word has the meaning it has at work, the
+  translator no longer says « coins » for the « pièces » of an order, and spoils as many
+  phrases elsewhere (278 read: 8 better, 10 worse, one first name lost).
 * **One voice at a time in somebody's ear**: in each language a phrase waits for
   the end of the one being heard. The text never waits, and a voice that does not
   answer leaves the captions as they are (`speech: silent`).

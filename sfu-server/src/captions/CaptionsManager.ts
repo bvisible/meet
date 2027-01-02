@@ -23,11 +23,11 @@ import type {
 	ProducerLike,
 } from '../seance/SeanceManager';
 import { loggers } from '../utils/logger';
-import type { CaptionEngines, CaptionLanguage } from './boxClient';
+import type { CaptionEngines, CaptionLanguage, Exchange } from './boxClient';
 import { Lane } from './lane';
 import { namesAsWritten } from './names';
 import { SPEECH_RATE, type SpokenBy, sameWords } from './speech';
-import { type Phrase, SpeechSegmenter } from './speechSegmenter';
+import { PAUSE_MS, type Phrase, SpeechSegmenter } from './speechSegmenter';
 
 const log = loggers.captions;
 
@@ -157,6 +157,8 @@ interface Voice {
 	drafting: boolean;
 	/** What was heard at the beginning of a silence, in case nothing more is said. */
 	ahead: { phrase: Phrase; text: Promise<string> } | null;
+	/** Their last phrase and its translations: maybe the first half of a sentence. */
+	last: { endedMs: number; captions: Map<CaptionLanguage, Exchange> } | null;
 	/** Changes when the person withdraws: what was under way is dropped. */
 	epoch: number;
 	rtpFailed: boolean;
@@ -511,6 +513,7 @@ export class CaptionsManager {
 			draftAtMs: 0,
 			drafting: false,
 			ahead: null,
+			last: null,
 			epoch: 0,
 			rtpFailed: false,
 		};
@@ -616,6 +619,7 @@ export class CaptionsManager {
 		}
 		voice.epoch++;
 		voice.ahead = null;
+		voice.last = null;
 		voice.segmenter.discard();
 		const tap = voice.tap;
 		voice.tap = null;
@@ -702,6 +706,14 @@ export class CaptionsManager {
 
 		text = this.withNames(room, voice, text);
 		room.phrases++;
+		// They went on sooner than the silence that ends a phrase: it is our rule of
+		// the long phrases that cut them, and this is the second half of a sentence.
+		const firstHalf =
+			voice.last && phrase.startedMs - voice.last.endedMs < PAUSE_MS
+				? voice.last.captions
+				: null;
+		const captions = new Map<CaptionLanguage, Exchange>();
+		voice.last = { endedMs: phrase.endedMs, captions };
 		const own = (reader: Reader) =>
 			reader.language === ORIGINAL ||
 			reader.participantId === voice.participantId;
@@ -719,7 +731,9 @@ export class CaptionsManager {
 				let translated = '';
 				try {
 					translated = await this.llm.run(async () =>
-						stillWanted() && !stale() ? engines.translate(text, language) : '',
+						stillWanted() && !stale()
+							? engines.translate(text, language, firstHalf?.get(language))
+							: '',
 					);
 					if (translated) this.succeeded(room, 'llm');
 					else if (stillWanted()) room.dropped++;
@@ -733,6 +747,7 @@ export class CaptionsManager {
 				}
 				if (!stillWanted()) return;
 				const foreign = !!translated && !sameWords(text, translated);
+				if (foreign) captions.set(language, [text, translated]);
 				this.sendTo(room, voice, reads, translated, true, phrase, foreign);
 				if (translated) this.measure(room, phrase);
 				if (foreign) this.speak(room, voice, language, translated, phrase);

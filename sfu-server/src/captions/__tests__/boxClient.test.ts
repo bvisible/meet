@@ -97,6 +97,27 @@ describe('the calls to the engines', () => {
 		assert.match(body.messages[2].content, /Guten Tag/);
 	});
 
+	it('shows the half before and its translation when a sentence was cut in two', async () => {
+		seen = [];
+		answer = {
+			status: 200,
+			body: { choices: [{ message: { content: 'und dann den Code.' } }] },
+		};
+		await client().translate('Et ensuite le code.', 'de', [
+			'On doit recevoir un SMS.',
+			'Man muss eine SMS bekommen…',
+		]);
+		const { messages } = JSON.parse(seen[0].body.toString('utf8'));
+		// last of the exchanges, and without the full stop that the ear puts
+		// everywhere: the sentence goes on
+		assert.deepEqual(messages.slice(-3), [
+			{ role: 'user', content: 'On doit recevoir un SMS' },
+			{ role: 'assistant', content: 'Man muss eine SMS bekommen' },
+			{ role: 'user', content: 'Et ensuite le code.' },
+		]);
+		assert.equal(messages.length, 8);
+	});
+
 	it('gives a phrase once when the model says it twice', async () => {
 		const once = 'La mando lunedì, pagabile entro 30 giorni.';
 		for (const content of [

@@ -39,10 +39,18 @@ export function isCaptionLanguage(value: unknown): value is CaptionLanguage {
 	);
 }
 
+/** What was said, and the caption it gave. */
+export type Exchange = [said: string, caption: string];
+
 /** What the manager needs from the engines (and what the tests fake). */
 export interface CaptionEngines {
 	transcribe(audio: Buffer): Promise<string>;
-	translate(text: string, language: CaptionLanguage): Promise<string>;
+	/** `before`: the first half, when this text is the second one of a sentence cut in two. */
+	translate(
+		text: string,
+		language: CaptionLanguage,
+		before?: Exchange,
+	): Promise<string>;
 	/** 16-bit sound at 16 kHz, as it is made. Absent: captions are read, not heard. */
 	speak?(
 		text: string,
@@ -70,10 +78,7 @@ export function translationPrompt(language: CaptionLanguage): string {
  * phrases (real speech, French to German and Italian). The second one is cut
  * short on purpose: a phrase often is, and must stay so.
  */
-const EXAMPLES: Record<
-	CaptionLanguage,
-	Array<[said: string, caption: string]>
-> = {
+const EXAMPLES: Record<CaptionLanguage, Exchange[]> = {
 	fr: [
 		['Guten Tag zusammen, fangen wir an?', 'Bonjour à tous, on commence ?'],
 		['Fanno 120 franchi entro', 'Ça fait 120 francs jusqu’au'],
@@ -114,6 +119,11 @@ function saidOnce(answer: string): string {
 	return TWICE.exec(last)?.[1] ?? last;
 }
 
+/** The ear ends every phrase with a full stop, also where the sentence goes on. */
+function leftOpen(half: string): string {
+	return half.replace(/[.…]+$/, '');
+}
+
 export class BoxClient implements CaptionEngines {
 	private readonly config: CaptionsConfig;
 	readonly speak?: CaptionEngines['speak'];
@@ -151,7 +161,11 @@ export class BoxClient implements CaptionEngines {
 		return typeof body.text === 'string' ? body.text.trim() : '';
 	}
 
-	async translate(text: string, language: CaptionLanguage): Promise<string> {
+	async translate(
+		text: string,
+		language: CaptionLanguage,
+		before?: Exchange,
+	): Promise<string> {
 		const response = await fetch(`${this.config.llmUrl}/v1/chat/completions`, {
 			method: 'POST',
 			headers: {
@@ -166,7 +180,10 @@ export class BoxClient implements CaptionEngines {
 				chat_template_kwargs: { enable_thinking: false },
 				messages: [
 					{ role: 'system', content: translationPrompt(language) },
-					...EXAMPLES[language].flatMap(([said, caption]) => [
+					...[
+						...EXAMPLES[language],
+						...(before ? [before.map(leftOpen)] : []),
+					].flatMap(([said, caption]) => [
 						{ role: 'user', content: said },
 						{ role: 'assistant', content: caption },
 					]),
